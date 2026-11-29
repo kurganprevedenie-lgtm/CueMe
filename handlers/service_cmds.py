@@ -163,6 +163,7 @@ async def _show_help(message: Message, edit: bool = False) -> None:
         f"+{REFERRAL_REPLY_BONUS} «Ответить за меня», +{REFERRAL_ANALYSIS_BONUS} "
         f"«Анализ собеседника», +{REFERRAL_DATE_BONUS} «Идеальное свидание»\n\n"
         f"<b>{icon('settings')} Аккаунт</b>\n"
+        "/me — моя карточка стиля общения\n"
         "/contacts — список загруженных чатов\n"
         "/connect — как подключить Автоматизацию чатов (живой поток переписки)\n"
         "/progress — сколько накопилось до разбора/следующего обновления\n"

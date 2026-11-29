@@ -5,6 +5,7 @@ import app_state  # noqa: E402
 import handlers.subscription  # noqa: E402
 import handlers.referrals_gate  # noqa: E402
 import handlers.stars_tribute  # noqa: E402
+import handlers.my_style  # noqa: E402
 import handlers.admin_broadcast  # noqa: E402
 import handlers.redeem_menu  # noqa: E402
 import handlers.profile  # noqa: E402

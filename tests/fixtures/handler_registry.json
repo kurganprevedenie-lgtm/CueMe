@@ -29,6 +29,13 @@
  },
  {
   "event": "message",
+  "callback": "cmd_me",
+  "filters": [
+   "Command(commands=['me'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
+  ]
+ },
+ {
+  "event": "message",
   "callback": "cmd_broadcast_invite",
   "filters": [
    "Command(commands=['broadcast_invite'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
