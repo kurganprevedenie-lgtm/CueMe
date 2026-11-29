@@ -559,6 +559,7 @@ def init_db() -> None:
         # юзер ничего не делал (история до этого не восстанавливается).
         _add_column_if_missing(conn, "users", "last_action", "TEXT")
         _add_column_if_missing(conn, "users", "last_action_at", "TEXT")
+        _add_column_if_missing(conn, "users", "telegram_username", "TEXT")
 
         # Индексы под горячие выборки (пересборка карточек, чтение истории)
         _create_index_if_missing(
@@ -2226,15 +2227,32 @@ def referral_counts_by_user() -> dict[str, int]:
     return {r["tid"]: r["n"] for r in rows}
 
 
-def set_last_action(telegram_id: str, action: str) -> None:
+def set_last_action(telegram_id: str, action: str, username: str | None) -> None:
     """Одна UPDATE на действие (LastActionMiddleware). Строки users может ещё
     не быть (самый первый /start до upsert_user) — тогда просто 0 строк,
     следующее действие запишется уже нормально."""
     with _conn() as conn:
         conn.execute(
-            "UPDATE users SET last_action = ?, last_action_at = ? WHERE telegram_id = ?",
-            (action, _now(), telegram_id),
+            "UPDATE users SET last_action = ?, last_action_at = ?, telegram_username = ? "
+            "WHERE telegram_id = ?",
+            (action, _now(), username, telegram_id),
         )
+
+
+def find_user_ids_by_username(username: str) -> list[str]:
+    """Кандидаты по профилю юзера и существующим контактам. Ник надо сверить с Telegram."""
+    with _conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT telegram_id FROM users WHERE telegram_username = ? COLLATE NOCASE
+            UNION
+            SELECT u.telegram_id FROM contacts c
+            JOIN users u ON c.original_from_id = 'user' || u.telegram_id
+            WHERE c.username = ? COLLATE NOCASE
+            """,
+            (username, username),
+        ).fetchall()
+    return [row["telegram_id"] for row in rows]
 
 
 def get_last_gate_event(telegram_id: str) -> sqlite3.Row | None:

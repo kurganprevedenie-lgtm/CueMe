@@ -243,7 +243,7 @@ class LastActionMiddleware(BaseMiddleware):
                 action = _message_action(event)
             if action:
                 try:
-                    await asyncio.to_thread(set_last_action, str(user.id), action[:200])
+                    await asyncio.to_thread(set_last_action, str(user.id), action[:200], user.username)
                 except Exception:
                     logging.exception("last_action: не удалось записать")
         return await handler(event, data)

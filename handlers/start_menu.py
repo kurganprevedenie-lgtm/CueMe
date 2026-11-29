@@ -401,7 +401,7 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
         mark_legacy_kb_cleared(telegram_id)  # новый юзер старую reply-клавиатуру никогда не видел
     try:
         if is_new:
-            set_last_action(telegram_id, "cmd:/start")
+            set_last_action(telegram_id, "cmd:/start", message.from_user.username)
         record_event(telegram_id, "start")  # для "последнее действие" в /users
     except Exception:
         logging.exception("cmd_start: не удалось записать событие")

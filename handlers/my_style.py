@@ -5,12 +5,18 @@ import re
 
 from aiogram import Bot
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramBadRequest, TelegramNotFound
-from aiogram.filters import Command
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramNotFound,
+)
+from aiogram.filters import Command, CommandObject
 from aiogram.types import InputRichMessage, Message
 
 from app_state import _split_long_text, dp
-from storage import get_style_card
+from config import ADMIN_TELEGRAM_ID
+from storage import find_user_ids_by_username, get_style_card
 from ui_emoji import icon
 
 
@@ -38,9 +44,9 @@ def _render_style_section(text: str) -> str:
     )
 
 
-def _build_style_card_html(card: str) -> str:
+def _build_style_card_html(card: str, title: str = _TITLE) -> str:
     intro, *sections = _SECTION_HEADING.split(card.strip())
-    blocks = [f"<h2>{icon('stars')} {_TITLE}</h2>", _render_style_section(intro)]
+    blocks = [f"<h2>{icon('stars')} {html.escape(title)}</h2>", _render_style_section(intro)]
     for heading, body in zip(sections[::2], sections[1::2]):
         blocks.append(f"<h3>{icon(_SECTION_ICONS[heading])} {heading}</h3>")
         blocks.append(_render_style_section(body))
@@ -48,9 +54,9 @@ def _build_style_card_html(card: str) -> str:
 
 
 async def send_style_card(
-    bot: Bot, chat_id: int, card: str, *, message_thread_id: int | None = None,
+    bot: Bot, chat_id: int, card: str, *, message_thread_id: int | None = None, title: str = _TITLE,
 ):
-    rich_message = InputRichMessage(html=_build_style_card_html(card))
+    rich_message = InputRichMessage(html=_build_style_card_html(card, title))
     try:
         return await bot.send_rich_message(
             chat_id=chat_id, message_thread_id=message_thread_id, rich_message=rich_message,
@@ -58,24 +64,59 @@ async def send_style_card(
     except (TelegramBadRequest, TelegramNotFound):
         logging.warning("/me: Telegram отклонил Rich Message, отправляем обычный текст")
 
-    for chunk in _split_long_text(f"✨ {_TITLE}\n\n{card}", limit=2000):
+    for chunk in _split_long_text(f"✨ {title}\n\n{card}", limit=2000):
         await bot.send_message(chat_id=chat_id, message_thread_id=message_thread_id, text=chunk)
     return None
 
 
+async def _resolve_style_username(bot: Bot, username: str) -> str | None:
+    for user_id in find_user_ids_by_username(username):
+        try:
+            chat = await bot.get_chat(int(user_id), request_timeout=8)
+        except (TelegramBadRequest, TelegramForbiddenError, TelegramNotFound):
+            continue
+        if chat.type == ChatType.PRIVATE and (chat.username or "").lower() == username:
+            return user_id
+    return None
+
+
 @dp.message(Command("me"))
-async def cmd_me(message: Message, bot: Bot) -> None:
+async def cmd_me(message: Message, bot: Bot, command: CommandObject) -> None:
     if message.chat.type != ChatType.PRIVATE:
         await message.answer("Карточка стиля доступна в личном чате с CueMe.")
         return
     if message.from_user is None:
         return
-    card = get_style_card(str(message.from_user.id))
+    target_id = str(message.from_user.id)
+    arg = (command.args or "").strip()
+    if arg:
+        if target_id != ADMIN_TELEGRAM_ID or (message.from_user.username or "").lower() != "furdokw":
+            await message.answer("Чтобы посмотреть свою карточку, отправь /me без аргументов.")
+            return
+        if re.fullmatch(r"@[a-zA-Z0-9_]{1,32}", arg):
+            try:
+                target_id = await _resolve_style_username(bot, arg[1:].lower())
+            except TelegramAPIError:
+                await message.answer("Telegram не ответил на поиск. Попробуй ещё раз или укажи Telegram ID.")
+                return
+            if target_id is None:
+                await message.answer("Не нашёл пользователя по этому нику. Попробуй /me с его Telegram ID.")
+                return
+        elif re.fullmatch(r"[1-9][0-9]{0,18}", arg):
+            target_id = arg
+        else:
+            await message.answer("Использование: /me @username или /me telegram_id")
+            return
+    card = get_style_card(target_id)
     if not card or not card.strip():
+        if arg:
+            await message.answer("У этого пользователя пока нет сохранённой карточки стиля.")
+            return
         await message.answer(
             "Карточка стиля ещё не готова. Подключи автоматизацию чатов через /connect "
             "или загрузи историю переписки через /start."
         )
         return
     thread = message.message_thread_id if message.is_topic_message else None
-    await send_style_card(bot, message.chat.id, card, message_thread_id=thread)
+    title = f"Стиль общения · {arg}" if arg else _TITLE
+    await send_style_card(bot, message.chat.id, card, message_thread_id=thread, title=title)
