@@ -138,7 +138,11 @@ _IDS = {item.id: item for item in ICONS.values()}
 
 def ordinary_method(method):
     """Откат только оформленных нами полей; сущности цитат/LLM не меняются."""
-    result = method.model_copy(deep=True)
+    # Только поверхностная копия: deep=True копирует и привязанный бот/сессию
+    # (asyncio.Future внутри) и падает "cannot pickle '_asyncio.Future'" — после
+    # первого отказа custom_emoji это ломало все экраны с иконками, включая /start.
+    # Всё, что меняем ниже, пересоздаём через model_copy(update=...), оригинал не трогаем.
+    result = method.model_copy()
     for field in ("text", "caption"):
         text = getattr(result, field, None)
         if isinstance(text, str):
@@ -162,12 +166,19 @@ def ordinary_method(method):
         result.media = media.model_copy(update={"caption": caption})
     markup = getattr(result, "reply_markup", None)
     if isinstance(markup, InlineKeyboardMarkup):
+        rows = []
         for row in markup.inline_keyboard:
+            new_row = []
             for button in row:
                 item = _IDS.get(button.icon_custom_emoji_id)
                 if item:
-                    button.icon_custom_emoji_id = None
-                    button.text = f"{item.fallback} {button.text}"
+                    button = button.model_copy(update={
+                        "icon_custom_emoji_id": None,
+                        "text": f"{item.fallback} {button.text}",
+                    })
+                new_row.append(button)
+            rows.append(new_row)
+        result.reply_markup = markup.model_copy(update={"inline_keyboard": rows})
     return result
 
 
