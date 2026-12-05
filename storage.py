@@ -2368,23 +2368,26 @@ def get_biz_messages_for_contact(
     owner_user_id: str, contact_id: int, direction: str, limit: int
 ) -> list[str]:
     """Тексты сообщений по контакту (date DESC), через маппинг chat_refs."""
+    # Сначала chat_ref'ы контакта, потом сообщения только по ним — так SQLite
+    # идёт по idx_biz_msgs_lookup (owner, chat_ref, direction). Вариант с JOIN
+    # перебирал ВСЕ сообщения владельца по всем чатам и забивал диск.
     with _conn() as conn:
         rows = conn.execute(
             """
             SELECT bm.text
             FROM business_messages bm
-            JOIN business_chat_refs bcr
-                ON bm.chat_ref = bcr.chat_ref
-               AND bm.owner_user_id = bcr.owner_user_id
-            WHERE bcr.contact_id = ?
-              AND bm.owner_user_id = ?
+            WHERE bm.owner_user_id = ?
               AND bm.direction = ?
+              AND bm.chat_ref IN (
+                  SELECT chat_ref FROM business_chat_refs
+                  WHERE owner_user_id = ? AND contact_id = ?
+              )
               AND bm.text IS NOT NULL
               AND bm.text != ''
             ORDER BY bm.date DESC
             LIMIT ?
             """,
-            (contact_id, owner_user_id, direction, limit),
+            (owner_user_id, direction, owner_user_id, contact_id, limit),
         ).fetchall()
     return [row["text"] for row in rows]
 
