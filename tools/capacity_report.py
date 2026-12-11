@@ -17,8 +17,8 @@ from pathlib import Path
 
 from llm_usage import usage_dir
 
-API_FIELDS = ("started_at", "provider", "model", "input_tokens", "output_tokens",
-              "outcome", "http_status", "action_id", "function")
+# Строки пишутся json.dumps с разделителями по умолчанию: так можно отсеять лишнее до разбора.
+MARKERS = {"api": '"type": "api"', "action": '"type": "action"'}
 
 
 def log_files(directory, since):
@@ -31,29 +31,36 @@ def log_files(directory, since):
             yield path
 
 
-def scan(directory, since):
-    """Один проход по логу: API-вызовы за период (только нужные поля) и id успешных действий."""
-    api, action_ids = {}, set()
+def stream(directory, since, kind):
+    """События одного типа (schema 1) по одному, без накопления в памяти."""
+    marker = MARKERS[kind]
     for path in log_files(directory, since):
-        with path.open(encoding="utf-8") as stream:
-            for line in stream:
+        with path.open(encoding="utf-8") as f:
+            for line in f:
+                if marker not in line:
+                    continue
                 try:
                     e = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(e, dict) or e.get("schema") != 1:
-                    continue
-                kind = e.get("type")
-                if kind == "action":
-                    if e.get("origin") == "user" and e.get("outcome") == "ok" and e.get("action_id"):
-                        action_ids.add(e["action_id"])
-                elif kind == "api" and e.get("origin") != "benchmark":
-                    try:
-                        if datetime.fromisoformat(e["started_at"]).astimezone(timezone.utc) >= since:
-                            api[e["request_id"]] = {k: e.get(k) for k in API_FIELDS}
-                    except (KeyError, ValueError, TypeError):
-                        pass
-    return api, action_ids
+                if isinstance(e, dict) and e.get("schema") == 1 and e.get("type") == kind:
+                    yield e
+
+
+def successful_actions(directory, since):
+    """Проход 1: id успешных действий пользователей (16 байт на id вместо строки)."""
+    ids = set()
+    for e in stream(directory, since, "action"):
+        if e.get("origin") == "user" and e.get("outcome") == "ok" and e.get("action_id"):
+            ids.add(_key(e["action_id"]))
+    return ids
+
+
+def _key(action_id):
+    try:
+        return bytes.fromhex(action_id)
+    except (TypeError, ValueError):
+        return action_id
 
 # Лимиты бесплатного тарифа Groq с 14.12.2026 (по рассылке Groq, в доках на 11.12 их ещё нет)
 GROQ_NEW = dict(rpd=100, rpm=10)
@@ -77,27 +84,47 @@ def main():
     a = ap.parse_args()
 
     since = datetime.now(timezone.utc) - timedelta(days=a.days)
-    api, actions = scan(a.logs_dir or usage_dir(), since)
-    rows = list(api.values())
-    print(f"Период: {a.days} дн., API-вызовов в логе: {len(rows)}")
-    if not rows:
-        print("Лог пуст: проверь LLM_USAGE_DIR / LLM_USAGE_ENABLED")
-        return
+    logs = a.logs_dir or usage_dir()
+    actions = successful_actions(logs, since)
 
-    # 1) по дням и моделям
+    # Проход 2: API-вызовы сразу суммируются, сами вызовы не хранятся.
+    # Каждый вызов пишется в лог один раз (request_end), поэтому без дедупликации.
+    total = 0
     per = defaultdict(lambda: dict(calls=0, tok=0, err=0, r429=0))
     minute = defaultdict(lambda: defaultdict(int))
-    for r in rows:
-        k = (day(r["started_at"]), r.get("provider"), r.get("model"))
-        d = per[k]
+    by_fn = defaultdict(lambda: dict(n=set(), tok=0, c=0))
+    for r in stream(logs, since, "api"):
+        if r.get("origin") == "benchmark":
+            continue
+        try:
+            started = r["started_at"]
+            if datetime.fromisoformat(started).astimezone(timezone.utc) < since:
+                continue
+        except (KeyError, ValueError, TypeError):
+            continue
+        total += 1
+        tok = (r.get("input_tokens") or 0) + (r.get("output_tokens") or 0)
+        d = per[(day(started), r.get("provider"), r.get("model"))]
         d["calls"] += 1
-        d["tok"] += (r.get("input_tokens") or 0) + (r.get("output_tokens") or 0)
+        d["tok"] += tok
         if r.get("outcome") == "http_or_network_error":
             d["err"] += 1
         if r.get("http_status") == 429:
             d["r429"] += 1
-        minute[(r.get("provider"), r.get("model"))][r["started_at"][:16]] += 1
+        minute[(r.get("provider"), r.get("model"))][started[:16]] += 1
+        aid = r.get("action_id")
+        if aid and _key(aid) in actions:
+            f = by_fn[r.get("function")]
+            f["n"].add(_key(aid))
+            f["c"] += 1
+            f["tok"] += tok
 
+    print(f"Период: {a.days} дн., API-вызовов в логе: {total}")
+    if not total:
+        print("Лог пуст: проверь LLM_USAGE_DIR / LLM_USAGE_ENABLED")
+        return
+
+    # 1) по дням и моделям
     print("\nДЕНЬ | провайдер | модель | вызовов | токенов | ошибок | 429")
     for (dy, pv, md), d in sorted(per.items()):
         print(f"{dy} | {pv} | {md} | {d['calls']} | {d['tok']} | {d['err']} | {d['r429']}")
@@ -118,13 +145,6 @@ def main():
               f"пик {peak_min}/мин (лимит {GROQ_NEW['rpm']}), дней сверх нового лимита: {over_new} из {len(days)}")
 
     # 3) стоимость одного действия пользователя
-    calls = [r for r in rows if r.get("action_id") in actions]
-    by_fn = defaultdict(lambda: dict(n=set(), tok=0, c=0))
-    for r in calls:
-        d = by_fn[r.get("function")]
-        d["n"].add(r["action_id"])
-        d["c"] += 1
-        d["tok"] += (r.get("input_tokens") or 0) + (r.get("output_tokens") or 0)
     print("\nНА ОДНО УСПЕШНОЕ ДЕЙСТВИЕ: функция | действий | вызовов API/действие | токенов/действие")
     for fn, d in sorted(by_fn.items(), key=lambda x: -len(x[1]["n"])):
         n = len(d["n"])
@@ -138,7 +158,7 @@ def main():
         for ts, uid in con.execute("select ts, user_telegram_id from events where ts >= ?", (cut,)):
             dau[str(ts)[:10]].add(uid)
         counts = [len(v) for v in dau.values()]
-        total_calls = len(rows)
+        total_calls = total
         print(f"\nАКТИВНЫХ ЛЮДЕЙ В ДЕНЬ (по events): среднее {sum(counts) / max(1, len(counts)):.0f}, "
               f"макс {max(counts, default=0)}, p90 {pct(counts, 0.9)}")
         users_period = set().union(*dau.values()) if dau else set()
