@@ -112,10 +112,10 @@ def test_cooldown_expires_and_120b_is_tried_first(groq):
 @pytest.mark.parametrize("headers, body, expected", [
     ({}, "rate limit", 60),
     ({"retry-after": "7"}, "rate limit", 7),
-    ({"retry-after": "7"}, "Limit 200000, Used 199990 tokens per day (TPD)", 3600),
-    ({"retry-after": "9000"}, "Rate limit reached: requests per day (RPD)", 9000),
-    ({}, "Rate limit reached: requests per day (RPD)", 3600),
-    ({"retry-after": "5000"}, "rate limit", 3600),
+    ({"retry-after": "7"}, "Limit 200000, Used 199990 tokens per day (TPD)", 300),
+    ({"retry-after": "9000"}, "Rate limit reached: requests per day (RPD)", 1800),
+    ({}, "Rate limit reached: requests per day (RPD)", 1800),
+    ({"retry-after": "5000"}, "rate limit", 300),
     ({}, "Rate limit reached. Please try again in 1m30.5s.", 90.5),
 ])
 def test_cooldown_duration(groq, headers, body, expected):

@@ -464,9 +464,11 @@ _cooldown_clock = time.monotonic  # отдельно, чтобы тесты по
 _ANY_MODEL = "*"                  # «все модели ключа» — для 401/403
 
 _COOLDOWN_DEFAULT = 60.0             # 429 без подсказки, сколько ждать
-_COOLDOWN_MAX = 60 * 60.0            # потолок для обычного 429
-_COOLDOWN_DAILY_MIN = 60 * 60.0      # суточный лимит: не раньше чем через час
-_COOLDOWN_DAILY_MAX = 6 * 60 * 60.0  # …и не позже чем через 6 ч
+# Потолки короткие: ключ часто оживает через несколько минут, а проверка
+# после паузы — один запрос (half-open), её цена мала. Было 1 ч / 1–6 ч.
+_COOLDOWN_MAX = 5 * 60.0             # потолок для обычного 429
+_COOLDOWN_DAILY_MIN = 5 * 60.0       # суточный лимит: не раньше чем через 5 мин
+_COOLDOWN_DAILY_MAX = 30 * 60.0      # …и не позже чем через 30 мин (и без подсказки)
 _COOLDOWN_GONE = 24 * 60 * 60.0      # 404 / модель снята с обслуживания
 _COOLDOWN_BAD_KEY = 15 * 60.0        # 401 / 403
 _PROBE_LOCK = 30.0                   # half-open: окно одного пробного запроса
@@ -543,7 +545,7 @@ def _rate_limit_cooldown(resp: "httpx.Response", strikes: int) -> float:
     body = (resp.text or "").lower()
     retry = _retry_after_seconds(resp)
     if any(h in body for h in _DAILY_HINTS):
-        return min(max(retry or 0.0, _COOLDOWN_DAILY_MIN), _COOLDOWN_DAILY_MAX)
+        return min(max(retry or _COOLDOWN_DAILY_MAX, _COOLDOWN_DAILY_MIN), _COOLDOWN_DAILY_MAX)
     if retry is None:
         seconds = _COOLDOWN_DEFAULT * 2 ** (strikes - 1)
     else:

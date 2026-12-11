@@ -69,7 +69,7 @@ def test_consecutive_429_back_off_and_success_resets(clock):
     pauses = []
     for _ in range(8):
         pauses.append(llm._note_http_error(*k, _resp(429)))
-    assert pauses == [60, 120, 240, 480, 960, 1920, 3600, 3600]
+    assert pauses == [60, 120, 240, 300, 300, 300, 300, 300]
     llm._note_ok(*k)
     assert llm._cooldown_left(*k) <= 0
     assert llm._note_http_error(*k, _resp(429)) == 60
@@ -84,9 +84,11 @@ def test_short_retry_after_does_not_defeat_backoff(clock):
 
 def test_daily_quota_long_pause(clock):
     body = '{"error": {"message": "Quota exceeded for GenerateRequestsPerDayPerProjectPerModel-FreeTier"}}'
-    assert llm._note_http_error("Gemini", "gemini-3.7-flash", "k1", _resp(429, text=body)) == 3600
+    assert llm._note_http_error("Gemini", "gemini-3.7-flash", "k1", _resp(429, text=body)) == 1800
     assert llm._note_http_error(
-        "Gemini", "gemini-3.8-flash", "k1", _resp(429, text=body, headers={"retry-after": "99999"})) == 6 * 3600
+        "Gemini", "gemini-3.8-flash", "k1", _resp(429, text=body, headers={"retry-after": "99999"})) == 1800
+    assert llm._note_http_error(
+        "Gemini", "gemini-3.6-flash", "k1", _resp(429, text=body, headers={"retry-after": "20"})) == 300
 
 
 def test_half_open_lets_one_probe_through(clock):
