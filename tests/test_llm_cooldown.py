@@ -251,3 +251,86 @@ def test_whisper_skips_paused_key(http):
     http["calls"].clear()
     assert _run(llm._groq_transcribe(b"x", "v.ogg")) == ""
     assert http["calls"] == []
+
+
+# ── Фон (origin=background): первый HTTP 429 обрывает весь каскад ────────────
+
+def _all_providers(monkeypatch):
+    monkeypatch.setattr(llm, "_ordered_providers", lambda: [
+        llm.GroqProvider(), llm.GeminiProvider(), llm.OpenRouterProvider()])
+
+
+def _background_ask():
+    import llm_usage
+
+    async def run():
+        with llm_usage.action_scope("background", "test"):
+            return await llm._ask("p", 100, tag="overall_style")
+    return asyncio.run(run())
+
+
+def test_background_stops_at_first_429(http, monkeypatch):
+    _all_providers(monkeypatch)
+    http["limited"] = {("Groq", G120)}
+    with pytest.raises(llm.RateLimitError):
+        _background_ask()
+    assert http["calls"] == [("Groq", G120, "gk1")]
+
+
+def test_background_skips_paused_pairs_but_stops_at_next_real_429(http, monkeypatch):
+    _all_providers(monkeypatch)
+    http["limited"] = {("Groq", G120), ("Gemini", "gm-a")}
+    for key in ("gk1", "gk2"):  # Groq уже на паузе — без запросов
+        llm._note_http_error("Groq", G120, key, _resp(429))
+    with pytest.raises(llm.RateLimitError):
+        _background_ask()
+    assert http["calls"] == [("Gemini", "gm-a", "ek1")]
+
+
+def test_background_falls_through_non_429_errors(http, monkeypatch):
+    """5xx в фоне — как раньше, к следующей модели (это не лимит)."""
+    _all_providers(monkeypatch)
+    http["limited"] = {("Gemini", "gm-a")}
+    http["codes"] = {("Gemini", "gm-a"): 503}
+    llm._note_http_error("Groq", G120, "gk1", _resp(429))
+    llm._note_http_error("Groq", G120, "gk2", _resp(429))
+    assert _background_ask() == OK_TEXT
+    assert http["calls"] == [("Gemini", "gm-a", "ek1"), ("Gemini", "gm-b", "ek1")]
+
+
+def test_user_call_still_walks_the_cascade_on_429(http, monkeypatch):
+    _all_providers(monkeypatch)
+    http["limited"] = {("Groq", G120)}
+    assert _run(llm._ask("p", 100, tag="interaction_card")) == OK_TEXT
+    assert http["calls"] == [("Groq", G120, "gk1"), ("Groq", G120, "gk2"), ("Gemini", "gm-a", "ek1")]
+
+
+def test_maybe_rebuild_defers_after_single_429(http, monkeypatch):
+    """Авто-пересборка: один HTTP 429 → RateLimitError → пауза пересборок 30 мин
+    (было: ~48 HTTP-вызовов на одну пересборку)."""
+    import main  # noqa: F401 — порядок регистрации обработчиков
+    import app_state
+    from handlers import cards
+
+    _all_providers(monkeypatch)
+    http["limited"] = {("Groq", G120), ("Gemini", "gm-a"), ("Gemini", "gm-b"),
+                       ("OpenRouter", "openrouter/free")}
+    monkeypatch.setattr(cards, "_rebuilding", set())
+    monkeypatch.setattr(cards, "_rebuild_checking", set())
+    monkeypatch.setattr(app_state, "_rebuild_trial_jobs", set())
+    monkeypatch.setattr(app_state, "_rebuild_premium_cooldown_until", 0.0)
+    monkeypatch.setattr(cards, "_background_rebuild_tier", lambda owner: "premium")
+    monkeypatch.setattr(cards, "_rebuild_on_cooldown", lambda _: False)
+    monkeypatch.setattr(cards, "get_my_style_last_rebuild_count", lambda _: 0)
+    monkeypatch.setattr(cards, "count_biz_messages_for_contact", lambda *_: 1000)
+    monkeypatch.setattr(cards, "get_my_style_per_contact", lambda _: "existing")
+    monkeypatch.setattr(cards, "_refresh_samples", lambda *_: None)
+
+    async def rebuild(owner, contact):
+        await llm.build_my_style_for_contact(["привет", "как дела"], "stats")
+        return True
+    monkeypatch.setattr(cards, "_rebuild_contact", rebuild)
+
+    asyncio.run(cards._maybe_rebuild("42", 7))
+    assert len(http["calls"]) == 1
+    assert app_state._rebuild_premium_cooldown_until > 0

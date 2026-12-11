@@ -580,6 +580,16 @@ def _note_http_error(provider: str, model: str | None, key: str, resp: "httpx.Re
     return None
 
 
+def _stop_on_429(exc: BaseException) -> bool:
+    """Фоновая работа (origin=background — авто-пересборка карточек
+    _maybe_rebuild) на первом же HTTP 429 бросает весь каскад: RateLimitError
+    наружу, _maybe_rebuild откладывает пересборку на 30 мин. Было: фон шёл
+    по всем ключам/моделям/провайдерам — в журнале 08–10.12 это ~77k из ~81k
+    вызовов в сутки, успешных ~5k, ~48 HTTP-вызовов на одну пересборку.
+    Пропуск троек на паузе (без запроса) каскад не обрывает."""
+    return getattr(exc, "status", None) == 429 and llm_usage.current_origin() == "background"
+
+
 def get_cooldown_snapshot() -> dict[tuple[str, str], int]:
     """(провайдер, модель) → сколько ключей сейчас на паузе (для диагностики)."""
     now = _cooldown_clock()
@@ -974,6 +984,8 @@ class GroqProvider(LLMProvider):
                     # Пауза уже поставлена в _ask_with_key (_note_http_error).
                     last_exc = e
                     _record_groq_model(short, "rate_limit")
+                    if _stop_on_429(e):
+                        raise
                     log.warning("Groq %s: %s — пробую следующий ключ", short, e)
                     continue
                 _record_groq_model(short, "ok")
@@ -1257,6 +1269,8 @@ class GeminiProvider(LLMProvider):
                     return await self._ask_with_key(prompt, max_tokens, key, model)
                 except (RateLimitError, ProviderError) as e:
                     last_exc = e
+                    if _stop_on_429(e):
+                        raise
                     if mi + 1 < len(cascade):
                         log.warning("Gemini: %s — пробую следующую модель (%d/%d) на том же ключе",
                                     e, mi + 2, len(cascade))
@@ -1319,7 +1333,9 @@ class OpenRouterProvider(LLMProvider):
             # 429 — пауза по Retry-After/бэкоффу, 404/401/403 — длинная пауза.
             _note_http_error(self.name, self._MODEL, OPENROUTER_API_KEY, resp)
         if resp.status_code == 429:
-            raise RateLimitError("Лимит OpenRouter исчерпан.")
+            err = RateLimitError("Лимит OpenRouter исчерпан.")
+            err.status = 429
+            raise err
 
         if resp.status_code in (500, 502, 503):
             raise ProviderError(f"OpenRouter {resp.status_code}: {'body omitted'}")
@@ -1490,6 +1506,9 @@ async def _ask(
         except RateLimitError as e:
             elapsed = (time.monotonic() - t0) * 1000
             _record_stat(provider.name, "rate_limit", elapsed)
+            if _stop_on_429(e):
+                log.warning("LLM [%s]: 429 в фоне за %.0f мс — каскад прерван", provider.name, elapsed)
+                raise
             log.warning("LLM [%s]: лимит (429) за %.0f мс — переключаюсь дальше", provider.name, elapsed)
             last_exc = e
         except (ProviderError, httpx.TimeoutException, httpx.NetworkError) as e:

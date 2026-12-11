@@ -168,7 +168,10 @@ LLM вызывается лениво — только при запросе п�
   404 и 400 «модель снята» — сутки; 401/403 — весь ключ 15 мин; 5xx — без
   паузы. Тройка на паузе пропускается без запроса; все на паузе —
   RateLimitError сразу. После паузы — одна проба (half-open). In-memory,
-  сбрасывается рестартом. Тесты: `tests/test_llm_cooldown.py`.
+  сбрасывается рестартом. Фон (origin=background, авто-пересборка
+  `_maybe_rebuild`) на первом же HTTP 429 бросает весь каскад
+  (`llm._stop_on_429`) → `RateLimitError` → пересборки на паузе 30 мин;
+  было ~48 HTTP-вызовов на пересборку. Тесты: `tests/test_llm_cooldown.py`.
   Vision (скриншоты) — отдельно, Groq/Gemini (см. `VISION_MODEL` в config.py)
 - HTTP: **httpx** с `trust_env=False` (обход SOCKS-прокси)
 - Хранилище: **SQLite** (bot.db)
