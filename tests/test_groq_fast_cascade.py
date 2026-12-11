@@ -29,7 +29,8 @@ def groq(monkeypatch):
     state = {"limited": set(), "calls": [], "clock": 1000.0, "headers": {}, "body": "rate limit"}
     monkeypatch.setattr(llm, "_groq_keys_rotated", lambda: ["key-aaaa", "key-bbbb"])
     monkeypatch.setattr(llm, "_cooldown_clock", lambda: state["clock"])
-    monkeypatch.setattr(llm, "_groq_cooldown", {})
+    monkeypatch.setattr(llm, "_llm_cooldown", {})
+    monkeypatch.setattr(llm, "_llm_strikes", {})
     monkeypatch.setattr(llm, "_groq_model_stats", {})
     monkeypatch.setattr(llm, "VARIANTS_GROQ_MODELS", [M120, M20])
 
@@ -82,7 +83,7 @@ def test_both_limited_goes_to_gemini(groq):
     with pytest.raises(llm.RateLimitError):
         asyncio.run(groq_only())
     groq["calls"].clear()
-    llm._groq_cooldown.clear()
+    llm._llm_cooldown.clear()
     assert _ask() == "Ответ от запасного провайдера, всё хорошо."
     assert _models(groq) == [M120, M120, M20, M20] and groq["gemini"].calls == 1
 
@@ -111,9 +112,11 @@ def test_cooldown_expires_and_120b_is_tried_first(groq):
 @pytest.mark.parametrize("headers, body, expected", [
     ({}, "rate limit", 60),
     ({"retry-after": "7"}, "rate limit", 7),
-    ({"retry-after": "7"}, "Limit 200000, Used 199990 tokens per day (TPD)", 900),
-    ({}, "Rate limit reached: requests per day (RPD)", 900),
-    ({"retry-after": "5000"}, "rate limit", 900),
+    ({"retry-after": "7"}, "Limit 200000, Used 199990 tokens per day (TPD)", 3600),
+    ({"retry-after": "9000"}, "Rate limit reached: requests per day (RPD)", 9000),
+    ({}, "Rate limit reached: requests per day (RPD)", 3600),
+    ({"retry-after": "5000"}, "rate limit", 3600),
+    ({}, "Rate limit reached. Please try again in 1m30.5s.", 90.5),
 ])
 def test_cooldown_duration(groq, headers, body, expected):
     groq["limited"], groq["headers"], groq["body"] = {M120}, headers, body
@@ -127,15 +130,19 @@ def test_non_429_does_not_set_cooldown(groq, monkeypatch):
         return httpx.Response(503, text="overloaded")
     monkeypatch.setattr(llm, "_tracked_post", fake_post)
     assert _ask() == "Ответ от запасного провайдера, всё хорошо."
-    assert llm._groq_cooldown == {} and _models(groq) == [M120]  # как раньше: 5xx — сразу к следующему провайдеру
+    assert llm._llm_cooldown == {} and _models(groq) == [M120]  # как раньше: 5xx — сразу к следующему провайдеру
 
 
-# (е) не-fast вызов — только GroqProvider._MODEL, без каскада и кулдауна
+# (е) не-fast вызов — только GroqProvider._MODEL, без каскада моделей, но с
+# кулдауном: было — без него, и каждый _ask снова бил во все ключи на 429.
 def test_non_fast_uses_main_model_only(groq):
     groq["limited"] = {M120}
     assert _ask(fast=False) == "Ответ от запасного провайдера, всё хорошо."
     assert _models(groq) == [llm.GroqProvider._MODEL] * 2
-    assert llm._groq_cooldown == {}
+    assert llm._groq_cooldown_left(M120, "key-aaaa") == pytest.approx(60)
+    groq["calls"].clear()
+    assert _ask(fast=False) == "Ответ от запасного провайдера, всё хорошо."
+    assert groq["calls"] == []
 
 
 def test_empty_models_list_falls_back_to_main_model(groq, monkeypatch):
