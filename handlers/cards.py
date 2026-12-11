@@ -9,14 +9,15 @@ import logging
 import time
 from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Awaitable, Callable, Literal
 from aiogram import Bot
 from aiogram.fsm.state import State, StatesGroup
 from config import (
+    BACKGROUND_REBUILD_THRESHOLD,
     FIRST_BUILD_THRESHOLD,
+    ON_DEMAND_REBUILD_THRESHOLD,
     OVERALL_STYLE_REFRESH_HOURS,
     REBUILD_INACTIVITY_DAYS,
-    REBUILD_THRESHOLD,
     REFRESH_SAMPLES_EVERY_N,
     SAMPLE_SIZE,
 )
@@ -275,7 +276,9 @@ async def _maybe_rebuild(owner_user_id: str, contact_id: int, bot: Bot | None = 
             combined = total + await asyncio.to_thread(count_imported_messages, contact_id)
             if combined < FIRST_BUILD_THRESHOLD:
                 return
-        elif total - last < REBUILD_THRESHOLD:
+        elif total - last < BACKGROUND_REBUILD_THRESHOLD:
+            # Было: REBUILD_THRESHOLD (50). Свежесть под запрос держит
+            # refresh_contact_cards_if_stale (ON_DEMAND_REBUILD_THRESHOLD).
             return
         # Порог достигнут — дальше пересборка (свежие message_samples на момент
         # пересборки перекрывают троттлинг на горячем пути).
@@ -332,6 +335,51 @@ async def _maybe_rebuild(owner_user_id: str, contact_id: int, bot: Bot | None = 
     finally:
         _rebuilding.discard(contact_id)
         app_state._rebuild_trial_jobs.discard(contact_id)
+
+
+# ── Пересборка под запрос пользователя ───────────────────────────────────────
+
+async def refresh_contact_cards_if_stale(
+    owner_user_id: str, contact_id: int, notify: Callable[[], Awaitable[object]] | None = None,
+) -> bool:
+    """Перед ответом / «Мой стиль с …»: если с последней сборки карточек контакта
+    пришло ON_DEMAND_REBUILD_THRESHOLD+ новых business-сообщений — пересобрать
+    их сейчас (вызывающий потом читает свежие из БД). Фон делает это лишь раз
+    в BACKGROUND_REBUILD_THRESHOLD сообщений, так что свежесть под запрос
+    держится здесь. True — пересобрали. При лимите LLM или ошибке остаются
+    прежние карточки: пользователь всё равно получает ответ.
+    notify — короткое «обновляю анализ…», только если пересборка правда будет."""
+    if ON_DEMAND_REBUILD_THRESHOLD <= 0:
+        return False
+    if contact_id in _rebuilding or contact_id in _rebuild_checking:
+        return False  # фон уже пересобирает этот контакт — не дублируем
+    if await asyncio.to_thread(get_my_style_per_contact, contact_id) is None:
+        return False  # первую сборку делают ленивые _gen_* и фон (FIRST_BUILD_THRESHOLD)
+    last = await asyncio.to_thread(get_my_style_last_rebuild_count, contact_id)
+    total = await asyncio.to_thread(count_biz_messages_for_contact, owner_user_id, contact_id)
+    if total - last < ON_DEMAND_REBUILD_THRESHOLD:
+        return False
+
+    _rebuilding.add(contact_id)
+    try:
+        if notify is not None:
+            try:
+                await notify()
+            except Exception:
+                logging.warning("on-demand rebuild: не удалось показать статус, contact_id=%s", contact_id)
+        logging.info("on-demand rebuild start: contact_id=%s (new=%s)", contact_id, total - last)
+        ok = await _rebuild_contact(owner_user_id, contact_id)
+        _refresh_pending.pop(contact_id, None)
+        logging.info("on-demand rebuild done: contact_id=%s ok=%s", contact_id, ok)
+        return ok
+    except RateLimitError:
+        logging.warning("on-demand rebuild: лимит LLM — оставляю прежние карточки, contact_id=%s", contact_id)
+        return False
+    except Exception:
+        logging.exception("on-demand rebuild failed: contact_id=%s — оставляю прежние карточки", contact_id)
+        return False
+    finally:
+        _rebuilding.discard(contact_id)
 
 
 # ── Ленивая генерация карточек ────────────────────────────────────────────────

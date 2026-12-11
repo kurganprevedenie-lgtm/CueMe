@@ -16,7 +16,8 @@ from config import (
     PROMO_CHANNEL_REPLY_BONUS,
     PROMO_CHANNEL_ANALYSIS_BONUS,
     PROMO_CHANNEL_DATE_BONUS,
-    REBUILD_THRESHOLD,
+    BACKGROUND_REBUILD_THRESHOLD,
+    ON_DEMAND_REBUILD_THRESHOLD,
     REFERRAL_REPLY_BONUS,
     REFERRAL_ANALYSIS_BONUS,
     REFERRAL_DATE_BONUS,
@@ -130,7 +131,10 @@ async def cmd_progress(message: Message) -> None:
         else:
             last = get_my_style_last_rebuild_count(c["id"])
             done = max(total - last, 0)
-            lines.append(_progress_line(name, done, REBUILD_THRESHOLD, is_first=False))
+            # Было: REBUILD_THRESHOLD (50, общий с фоном). Для пользователя карточка
+            # обновляется при обращении после ON_DEMAND_REBUILD_THRESHOLD новых.
+            threshold = ON_DEMAND_REBUILD_THRESHOLD or BACKGROUND_REBUILD_THRESHOLD
+            lines.append(_progress_line(name, done, threshold, is_first=False))
 
     await message.answer("\n".join(lines), parse_mode="HTML")
 

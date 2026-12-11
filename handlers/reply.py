@@ -96,6 +96,7 @@ from handlers.cards import (
     _gen_interaction_card,
     _gen_my_style_per_contact,
     _gen_style_card,
+    refresh_contact_cards_if_stale,
 )
 from handlers.start_menu import _send_no_contacts_hint
 
@@ -112,6 +113,9 @@ async def _show_my_style_for(message: Message) -> None:
     if len(contacts) == 1:
         c = contacts[0]
         name = _contact_name(c)
+        await refresh_contact_cards_if_stale(
+            telegram_id, c["id"], notify=lambda: message.answer("🔄 Обновляю анализ по новым сообщениям — ~20 секунд..."),
+        )
         card = get_my_style_per_contact(c["id"])
         if not card:
             await message.answer(f"Генерирую мой стиль с {name} — займёт ~20 секунд...")
@@ -141,6 +145,9 @@ async def cb_my_style_for_contact(call: CallbackQuery) -> None:
     await call.answer()
     name = _contact_name(contact)
 
+    await refresh_contact_cards_if_stale(
+        telegram_id, contact_id, notify=lambda: call.message.edit_text("🔄 Обновляю анализ по новым сообщениям — ~20 секунд..."),
+    )
     card = get_my_style_per_contact(contact_id)
     if not card:
         await call.message.edit_text(f"Генерирую мой стиль с {name} — займёт ~20 секунд...")
@@ -201,6 +208,9 @@ async def _start_reply(message: Message, state: FSMContext) -> None:
 
     if len(contacts) == 1:
         c = contacts[0]
+        await refresh_contact_cards_if_stale(
+            telegram_id, c["id"], notify=lambda: message.answer("🔄 Обновляю анализ по новым сообщениям — ~20 секунд..."),
+        )
         style_card       = await _style_for_rewrite(telegram_id, c["id"])
         interaction_card = get_interaction_card(c["id"])
         if not style_card or not interaction_card:
@@ -242,6 +252,10 @@ async def _ensure_reply_cards(
     недостающие. None при ошибке (сообщение об ошибке уже отправлено
     вызывающему). Нет данных не значит тупик — фолбэк на нейтральные
     плейсхолдеры, как в холодном старте «Живого диалога»."""
+    await refresh_contact_cards_if_stale(
+        telegram_id, contact_id,
+        notify=lambda: (target.edit_text if edit else target.answer)("🔄 Обновляю анализ по новым сообщениям — ~20 секунд..."),
+    )
     style_card       = await _style_for_rewrite(telegram_id, contact_id)
     interaction_card = get_interaction_card(contact_id)
     if not style_card or not interaction_card:
