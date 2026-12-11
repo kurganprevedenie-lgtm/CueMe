@@ -75,7 +75,9 @@ import random
 import re
 import time
 import contextvars
+import email.utils
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 
 import httpx
 
@@ -432,6 +434,162 @@ def _log_llm_timing(provider: str, key: str, outcome: str, t0: float) -> None:
     )
 
 
+# ── Кулдаун (circuit breaker) по тройке (провайдер, модель, ключ) ─────────────
+# Инцидент 2026-12 (журнал расхода за 13 дней): ~98k HTTP-вызовов в сутки,
+# успешных ~19k. Groq gpt-oss-120b — ~60.7k вызовов/сутки, 98% из них 429
+# (пик 280/мин); модели Gemini, отвечающие 429/404 почти всегда, всё равно
+# получали ~2k вызовов в сутки каждая; compat в среднем 14.9 HTTP-вызова на
+# одно успешное действие. Причина: кулдаун был только в fast-каскаде Groq
+# (_ask_models), а обычный путь Groq (все ключи подряд на каждый _ask),
+# Gemini (ключи × 9 моделей), OpenRouter, Whisper и Vision на 429 просто
+# шли к следующему ключу/модели и при следующем вызове били в те же самые.
+# С 2026-12-14 у бесплатного Groq 100 запросов/сутки и 10/мин на модель —
+# такой шторм сделал бы его бесполезным.
+#
+# Теперь любой провайдер после ответа сообщает исход сюда:
+#   429 — тройка (провайдер, модель, ключ) на паузе: Retry-After (секунды
+#         или HTTP-дата), иначе retryDelay из тела Gemini, иначе «try again
+#         in 1m2.5s» из тела Groq, иначе 60 с; подряд идущие 429 удваивают
+#         паузу (60 → 120 → 240 … ≤ 1 ч); суточный лимит («per day», RPD,
+#         TPD, PerDay) — от 1 до 6 ч;
+#   404 / 400 «модель снята» — модель на этом ключе выключена на 24 ч;
+#   401 / 403 — ключ целиком (все модели) на паузе 15 мин;
+#   2xx — счётчик подряд идущих 429 обнуляется.
+# После паузы (half-open) пропускается один пробный запрос: пока он летит,
+# конкурентные вызовы ещё _PROBE_LOCK секунд эту тройку не трогают.
+# In-memory, сбрасывается рестартом.
+_llm_cooldown: dict[tuple[str, str, str], float] = {}   # тройка → до какого _cooldown_clock()
+_llm_strikes: dict[tuple[str, str, str], int] = {}      # тройка → подряд идущих 429
+_cooldown_clock = time.monotonic  # отдельно, чтобы тесты подменяли время
+_ANY_MODEL = "*"                  # «все модели ключа» — для 401/403
+
+_COOLDOWN_DEFAULT = 60.0             # 429 без подсказки, сколько ждать
+_COOLDOWN_MAX = 60 * 60.0            # потолок для обычного 429
+_COOLDOWN_DAILY_MIN = 60 * 60.0      # суточный лимит: не раньше чем через час
+_COOLDOWN_DAILY_MAX = 6 * 60 * 60.0  # …и не позже чем через 6 ч
+_COOLDOWN_GONE = 24 * 60 * 60.0      # 404 / модель снята с обслуживания
+_COOLDOWN_BAD_KEY = 15 * 60.0        # 401 / 403
+_PROBE_LOCK = 30.0                   # half-open: окно одного пробного запроса
+
+_DAILY_HINTS = ("per day", "perday", "rpd", "tpd")
+_GONE_HINTS = ("decommissioned", "no longer available", "model_not_found", "model not found")
+
+
+def _cd_key(provider: str, model: str | None, key: str) -> tuple[str, str, str]:
+    return (provider, model or _ANY_MODEL, key)
+
+
+def _cooldown_left(provider: str, model: str | None, key: str) -> float:
+    """Сколько секунд ещё не трогать тройку (с учётом паузы всего ключа)."""
+    until = max(
+        _llm_cooldown.get(_cd_key(provider, model, key), 0.0),
+        _llm_cooldown.get(_cd_key(provider, None, key), 0.0),
+    )
+    return until - _cooldown_clock()
+
+
+def _try_acquire(provider: str, model: str | None, key: str) -> bool:
+    """False — тройка на паузе, запрос не слать. Если пауза истекла, а 429
+    были (half-open), запрос пропускается, но конкурентные вызовы ещё
+    _PROBE_LOCK секунд эту тройку обходят — пробует один."""
+    if _cooldown_left(provider, model, key) > 0:
+        return False
+    k = _cd_key(provider, model, key)
+    if _llm_strikes.get(k):
+        _llm_cooldown[k] = _cooldown_clock() + _PROBE_LOCK
+    return True
+
+
+def _note_ok(provider: str, model: str | None, key: str) -> None:
+    k = _cd_key(provider, model, key)
+    _llm_strikes.pop(k, None)
+    _llm_cooldown.pop(k, None)
+
+
+def _parse_duration(text: str) -> float | None:
+    """«1h2m3.5s» / «520ms» / «7s» → секунды."""
+    parts = re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", text)
+    if not parts:
+        return None
+    mult = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
+    return sum(float(n) * mult[u] for n, u in parts)
+
+
+def _retry_after_seconds(resp: "httpx.Response") -> float | None:
+    """Сколько просит подождать сам провайдер: заголовок Retry-After (секунды
+    или HTTP-дата), retryDelay из тела Gemini, «try again in …» из тела Groq."""
+    raw = (resp.headers.get("retry-after") or "").strip()
+    if raw:
+        try:
+            return max(float(raw), 0.0)
+        except ValueError:
+            try:
+                when = email.utils.parsedate_to_datetime(raw)
+                return max((when - datetime.now(timezone.utc)).total_seconds(), 0.0)
+            except (TypeError, ValueError, IndexError):
+                pass
+    body = resp.text or ""
+    m = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body)
+    if m:
+        return float(m.group(1))
+    m = re.search(r"try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)", body, re.IGNORECASE)
+    if m:
+        return _parse_duration(m.group(1))
+    return None
+
+
+def _rate_limit_cooldown(resp: "httpx.Response", strikes: int) -> float:
+    """Пауза после 429. strikes — номер этого 429 подряд (1 — первый)."""
+    body = (resp.text or "").lower()
+    retry = _retry_after_seconds(resp)
+    if any(h in body for h in _DAILY_HINTS):
+        return min(max(retry or 0.0, _COOLDOWN_DAILY_MIN), _COOLDOWN_DAILY_MAX)
+    if retry is None:
+        seconds = _COOLDOWN_DEFAULT * 2 ** (strikes - 1)
+    else:
+        floor = _COOLDOWN_DEFAULT * 2 ** (strikes - 2) if strikes >= 2 else 0.0
+        seconds = max(retry, floor)
+    return min(max(seconds, 1.0), _COOLDOWN_MAX)
+
+
+def _note_http_error(provider: str, model: str | None, key: str, resp: "httpx.Response") -> float | None:
+    """Ставит паузу по коду ответа. Возвращает её длину (None — паузы нет:
+    5xx и прочие 4xx — не про лимит, их обрабатывает вызывающий код)."""
+    status = resp.status_code
+    now = _cooldown_clock()
+    if status == 429:
+        k = _cd_key(provider, model, key)
+        strikes = _llm_strikes.get(k, 0) + 1
+        _llm_strikes[k] = strikes
+        seconds = _rate_limit_cooldown(resp, strikes)
+        _llm_cooldown[k] = now + seconds
+        log.warning("%s %s ключ %s: 429 — пауза %.0f с (подряд: %d)",
+                    provider, model or "", _mask_key(key), seconds, strikes)
+        return seconds
+    body = (resp.text or "").lower() if status == 400 else ""
+    if status == 404 or any(h in body for h in _GONE_HINTS):
+        _llm_cooldown[_cd_key(provider, model, key)] = now + _COOLDOWN_GONE
+        log.warning("%s %s ключ %s: HTTP %d — модель недоступна, выключена на сутки",
+                    provider, model or "", _mask_key(key), status)
+        return _COOLDOWN_GONE
+    if status in (401, 403):
+        _llm_cooldown[_cd_key(provider, None, key)] = now + _COOLDOWN_BAD_KEY
+        log.warning("%s ключ %s: HTTP %d — ключ на паузе %.0f с",
+                    provider, _mask_key(key), status, _COOLDOWN_BAD_KEY)
+        return _COOLDOWN_BAD_KEY
+    return None
+
+
+def get_cooldown_snapshot() -> dict[tuple[str, str], int]:
+    """(провайдер, модель) → сколько ключей сейчас на паузе (для диагностики)."""
+    now = _cooldown_clock()
+    out: dict[tuple[str, str], int] = {}
+    for (provider, model, _key), until in _llm_cooldown.items():
+        if until > now:
+            out[(provider, model)] = out.get((provider, model), 0) + 1
+    return out
+
+
 # ── Абстрактный провайдер ─────────────────────────────────────────────────────
 
 class LLMProvider(ABC):
@@ -504,6 +662,10 @@ async def _gemini_generate_with_media(
         "generationConfig": {"maxOutputTokens": max_tokens, "thinkingConfig": {"thinkingBudget": 0}},
     }
     for key in keys:
+        # Было: на 4xx — следующий ключ, без паузы, и при следующем вызове снова
+        # в тот же ключ на 429. Теперь тройки на паузе пропускаются.
+        if not _try_acquire("Gemini", _GEMINI_MM_MODEL, key):
+            continue
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{_GEMINI_MM_MODEL}:generateContent"
@@ -515,9 +677,11 @@ async def _gemini_generate_with_media(
                                            _usage_tag="transcription" if mime_type.startswith("audio/") else "vision",
                                            _usage_model=_GEMINI_MM_MODEL)
             if resp.is_success:
+                _note_ok("Gemini", _GEMINI_MM_MODEL, key)
                 parts = resp.json()["candidates"][0].get("content", {}).get("parts") or []
                 return "".join(p.get("text", "") for p in parts).strip()
             if 400 <= resp.status_code < 500:
+                _note_http_error("Gemini", _GEMINI_MM_MODEL, key, resp)
                 log.warning("Gemini media: ключ %s — HTTP %d, пробую следующий",
                             _mask_key(key), resp.status_code)
                 continue
@@ -554,6 +718,8 @@ async def _groq_transcribe(data: bytes, filename: str) -> str:
     if not keys:
         return ""
     for key in keys:
+        if not _try_acquire("Groq", _WHISPER_MODEL, key):
+            continue
         try:
             async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
                 resp = await _tracked_post(
@@ -563,8 +729,10 @@ async def _groq_transcribe(data: bytes, filename: str) -> str:
                     data={"model": _WHISPER_MODEL},
                 )
             if resp.is_success:
+                _note_ok("Groq", _WHISPER_MODEL, key)
                 return resp.json().get("text", "").strip()
             if 400 <= resp.status_code < 500:
+                _note_http_error("Groq", _WHISPER_MODEL, key, resp)
                 log.warning("Whisper: ключ %s — HTTP %d, пробую следующий",
                             _mask_key(key), resp.status_code)
                 continue
@@ -625,6 +793,8 @@ async def _groq_vision(b64: str) -> str:
         ],
     }]
     for key in keys:
+        if not _try_acquire("Groq", VISION_MODEL, key):
+            continue
         try:
             async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
                 resp = await _tracked_post(
@@ -638,11 +808,13 @@ async def _groq_vision(b64: str) -> str:
                     },
                 )
             if resp.is_success:
+                _note_ok("Groq", VISION_MODEL, key)
                 # content может прийти null (не только "") — reasoning-модель
                 # потратила весь бюджет на размышления, не оставив ответа.
                 text = (resp.json()["choices"][0]["message"].get("content") or "").strip()
                 return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
             if 400 <= resp.status_code < 500:
+                _note_http_error("Groq", VISION_MODEL, key, resp)
                 log.warning("Vision(Groq): ключ %s — HTTP %d, пробую следующий",
                             _mask_key(key), resp.status_code)
                 continue
@@ -735,10 +907,12 @@ class GroqProvider(LLMProvider):
                 f"Groq ключ {_mask_key(key)}: HTTP {resp.status_code} — "
                 "невалиден, нет доступа или лимит."
             )
-            # Для каскада моделей (_ask_models): 429 — лимит этой модели на
-            # этом ключе, ставим кулдаун; прочие 4xx — проблема ключа.
+            # Пауза тройки (Groq, модель, ключ) — см. _note_http_error: 429 по
+            # Retry-After/бэкоффу, 404 — модель снята, 401/403 — ключ.
+            # Было: err.cooldown = _groq_429_cooldown(resp) только для 429, а
+            # ставил кулдаун лишь fast-каскад _ask_models.
             err.status = resp.status_code
-            err.cooldown = _groq_429_cooldown(resp) if resp.status_code == 429 else None
+            err.cooldown = _note_http_error(self.name, model, key, resp)
             raise err
 
         if resp.status_code in (500, 502, 503):
@@ -746,6 +920,7 @@ class GroqProvider(LLMProvider):
 
         if not resp.is_success:
             raise ProviderError(f"Groq {resp.status_code}: {'body omitted'}")
+        _note_ok(self.name, model, key)
 
         # content может прийти null, не только "" — reasoning ушёл весь бюджет.
         # Было: return content как есть — без проверки обрыва и содержания.
@@ -764,19 +939,20 @@ class GroqProvider(LLMProvider):
             raise ProviderError("GROQ_API_KEY(S) не задан")
         if _llm_fast.get():
             return await self._ask_models(prompt, max_tokens, keys, VARIANTS_GROQ_MODELS or [self._MODEL])
-
-        _llm_served_model.set(self._MODEL)
-        last_exc: Exception = RateLimitError("Ни один ключ Groq не сработал.")
-        for i, key in enumerate(keys):
-            try:
-                return await self._ask_with_key(prompt, max_tokens, key)
-            except RateLimitError as e:
-                last_exc = e
-                if i + 1 < len(keys):
-                    log.warning("Groq: %s — пробую следующий ключ (%d/%d)",
-                                e, i + 2, len(keys))
-                continue
-        raise last_exc
+        # Было (до 2026-12-11): цикл по всем ключам без кулдауна — каждый
+        # _ask заново бил во все ключи, уже ответившие 429 (98% вызовов
+        # gpt-oss-120b — 429). Теперь тот же перебор ключей, но через
+        # _ask_models: тройки на паузе пропускаются без запроса.
+        #   _llm_served_model.set(self._MODEL)
+        #   last_exc = RateLimitError("Ни один ключ Groq не сработал.")
+        #   for i, key in enumerate(keys):
+        #       try:
+        #           return await self._ask_with_key(prompt, max_tokens, key)
+        #       except RateLimitError as e:
+        #           last_exc = e
+        #           continue
+        #   raise last_exc
+        return await self._ask_models(prompt, max_tokens, keys, [self._MODEL])
 
 
     async def _ask_models(self, prompt: str, max_tokens: int, keys: list[str], models: list[str]) -> str:
@@ -786,18 +962,17 @@ class GroqProvider(LLMProvider):
         кулдауне) — тогда следующая модель; исчерпаны все — RateLimitError
         наружу, и _ask идёт к Gemini. 5xx/таймаут/пустой/обрыв — наружу сразу,
         как раньше (к следующему провайдеру), кулдаун ставится только на 429."""
-        last_exc: Exception = RateLimitError("Все модели Groq на лимите.")
+        last_exc: Exception = RateLimitError("Все модели Groq на лимите (ключи на паузе).")
         for mi, model in enumerate(models):
             short = _short_model(model)
             for key in keys:
-                if _groq_cooldown_left(model, key) > 0:
+                if not _try_acquire(self.name, model, key):
                     continue
                 try:
                     result = await self._ask_with_key(prompt, max_tokens, key, model)
                 except RateLimitError as e:
+                    # Пауза уже поставлена в _ask_with_key (_note_http_error).
                     last_exc = e
-                    if getattr(e, "status", None) == 429:
-                        _groq_cooldown[(model, key)] = _cooldown_clock() + e.cooldown
                     _record_groq_model(short, "rate_limit")
                     log.warning("Groq %s: %s — пробую следующий ключ", short, e)
                     continue
@@ -819,15 +994,18 @@ class PriorityGroqProvider(GroqProvider):
         key = GROQ_PAID_API_KEY
         if not key:
             raise ProviderError("Отдельный ключ Groq не настроен")
-        if _groq_cooldown_left(self._MODEL, key) > 0:
+        if not _try_acquire(self.name, self._MODEL, key):
             raise RateLimitError("Отдельный ключ Groq временно на паузе")
         _llm_served_model.set(self._MODEL)
         try:
             result = await self._ask_with_key(prompt, max_tokens, key, self._MODEL)
         except RateLimitError as exc:
-            # 400 может означать blocked_api_access при достижении бюджета.
-            pause = getattr(exc, "cooldown", None) or 60
-            _groq_cooldown[(self._MODEL, key)] = _cooldown_clock() + min(pause, 900)
+            # 429/404/401/403 уже на паузе (_note_http_error). Прочий 4xx —
+            # 400 может означать blocked_api_access при достижении бюджета —
+            # тоже пауза, чтобы платный ключ не дёргался на каждом вызове.
+            if _cooldown_left(self.name, self._MODEL, key) <= 0:
+                pause = getattr(exc, "cooldown", None) or 60
+                _llm_cooldown[_cd_key(self.name, self._MODEL, key)] = _cooldown_clock() + min(pause, 900)
             _record_groq_model(_short_model(self._MODEL), "rate_limit")
             raise
         _record_groq_model(_short_model(self._MODEL), "ok")
@@ -845,31 +1023,25 @@ def _priority_groq_for_call(tag):
                 and not _forced)
 
 
-# Кулдаун пар (модель, ключ) Groq после 429 — до какого момента (_cooldown_clock)
-# пропускаем без запроса. Было: кулдауна не было, и при исчерпанной модели
-# каждый запрос «Ответа с CueMe» зря бился во все ключи. In-memory, с рестарта.
-_groq_cooldown: dict[tuple[str, str], float] = {}
-_GROQ_COOLDOWN_DEFAULT = 60       # нет retry-after
-_GROQ_COOLDOWN_DAILY = 15 * 60    # суточный лимит — и потолок для любого кулдауна
-_cooldown_clock = time.monotonic  # отдельно, чтобы тесты подменяли время
+# Было (до 2026-12-11): кулдаун только для Groq и только в fast-каскаде —
+# _groq_cooldown[(модель, ключ)], пауза = retry-after или 60 с, суточный
+# лимит — 15 мин, потолок 15 мин. Заменено общим breaker'ом _llm_cooldown
+# (выше, «Кулдаун (circuit breaker)»): все провайдеры и пути, бэкофф на
+# повторных 429, суточный лимит 1-6 ч, 404 — сутки. Оставлено для отката:
+#   _groq_cooldown: dict[tuple[str, str], float] = {}
+#   def _groq_429_cooldown(resp):
+#       body = (resp.text or "").lower()
+#       if "per day" in body or "rpd" in body:
+#           return 15 * 60
+#       try:
+#           seconds = float(resp.headers.get("retry-after", ""))
+#       except ValueError:
+#           seconds = 60
+#       return min(max(seconds, 1.0), 15 * 60)
 
 
 def _groq_cooldown_left(model: str, key: str) -> float:
-    return _groq_cooldown.get((model, key), 0) - _cooldown_clock()
-
-
-def _groq_429_cooldown(resp: "httpx.Response") -> float:
-    """Сколько секунд не трогать пару (модель, ключ) после 429: суточный лимит
-    («per day»/«RPD» в тексте) — 15 мин, иначе retry-after, иначе 60 с; не
-    больше 15 мин — чтобы основная модель регулярно пробовалась снова."""
-    body = (resp.text or "").lower()
-    if "per day" in body or "rpd" in body:
-        return _GROQ_COOLDOWN_DAILY
-    try:
-        seconds = float(resp.headers.get("retry-after", ""))
-    except ValueError:
-        seconds = _GROQ_COOLDOWN_DEFAULT
-    return min(max(seconds, 1.0), _GROQ_COOLDOWN_DAILY)
+    return _cooldown_left("Groq", model, key)
 
 
 def _short_model(model: str) -> str:
@@ -889,8 +1061,8 @@ def _record_groq_model(short: str, outcome: str) -> None:
 def get_groq_model_stats() -> dict[str, dict]:
     """Модель → {"ok", "rate_limit", "cooldown_keys"} (сколько ключей сейчас в кулдауне)."""
     out = {m: dict(s, cooldown_keys=0) for m, s in _groq_model_stats.items()}
-    for (model, key), until in _groq_cooldown.items():
-        if until > _cooldown_clock():
+    for (provider, model, key), until in _llm_cooldown.items():
+        if provider == "Groq" and model != _ANY_MODEL and until > _cooldown_clock():
             out.setdefault(_short_model(model), {"ok": 0, "rate_limit": 0, "cooldown_keys": 0})["cooldown_keys"] += 1
     return out
 
@@ -996,10 +1168,14 @@ class GeminiProvider(LLMProvider):
         # нет доступа, исчерпан лимит именно на них — есть смысл пробовать
         # следующую модель (или следующий ключ, когда модели кончились).
         if 400 <= resp.status_code < 500:
-            raise RateLimitError(
+            # Пауза тройки (Gemini, модель, ключ) — см. _note_http_error.
+            err = RateLimitError(
                 f"Gemini {model} ключ {_mask_key(key)}: HTTP {resp.status_code} — "
                 "невалиден, нет доступа или лимит."
             )
+            err.status = resp.status_code
+            err.cooldown = _note_http_error(self.name, model, key, resp)
+            raise err
 
         # 5xx — тоже переключаем модель (не сразу сдаёмся, см. докстринг класса
         # выше): перегрузка бывает у конкретной модели, а не у всего Gemini.
@@ -1008,6 +1184,7 @@ class GeminiProvider(LLMProvider):
 
         if not resp.is_success:
             raise ProviderError(f"Gemini {model} {resp.status_code}: {'body omitted'}")
+        _note_ok(self.name, model, key)
 
         data = resp.json()
         # Достаём текст из всех частей (на случай нескольких parts)
@@ -1067,10 +1244,15 @@ class GeminiProvider(LLMProvider):
         if not keys:
             raise ProviderError("GEMINI_API_KEY(S) не задан")
 
-        last_exc: Exception = RateLimitError("Ни один ключ/модель Gemini не сработали.")
+        last_exc: Exception = RateLimitError("Ни один ключ/модель Gemini не сработали (все на паузе).")
         cascade = self._cascade_for_call()
         for ki, key in enumerate(keys):
             for mi, model in enumerate(cascade):
+                # Было: каждая пара (ключ, модель) пробовалась на каждом
+                # вызове — до 7×9 запросов, даже если модель на ключе только
+                # что ответила 429/404. Теперь пары на паузе пропускаются.
+                if not _try_acquire(self.name, model, key):
+                    continue
                 try:
                     return await self._ask_with_key(prompt, max_tokens, key, model)
                 except (RateLimitError, ProviderError) as e:
@@ -1114,6 +1296,8 @@ class OpenRouterProvider(LLMProvider):
     async def ask(self, prompt: str, max_tokens: int) -> str:
         if not OPENROUTER_API_KEY:
             raise ProviderError("OPENROUTER_API_KEY не задан")
+        if not _try_acquire(self.name, self._MODEL, OPENROUTER_API_KEY):
+            raise RateLimitError("OpenRouter на паузе после 429.")
 
         async with httpx.AsyncClient(timeout=90.0, trust_env=False) as client:
             resp = await _tracked_post(
@@ -1131,6 +1315,9 @@ class OpenRouterProvider(LLMProvider):
                 },
             )
 
+        if 400 <= resp.status_code < 500:
+            # 429 — пауза по Retry-After/бэкоффу, 404/401/403 — длинная пауза.
+            _note_http_error(self.name, self._MODEL, OPENROUTER_API_KEY, resp)
         if resp.status_code == 429:
             raise RateLimitError("Лимит OpenRouter исчерпан.")
 
@@ -1139,6 +1326,7 @@ class OpenRouterProvider(LLMProvider):
 
         if not resp.is_success:
             raise ProviderError(f"OpenRouter {resp.status_code}: {'body omitted'}")
+        _note_ok(self.name, self._MODEL, OPENROUTER_API_KEY)
 
         # content может прийти null, не только "" — reasoning ушёл весь бюджет.
         # Было: return content как есть — без проверки обрыва и содержания.

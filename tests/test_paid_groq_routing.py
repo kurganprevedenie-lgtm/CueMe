@@ -13,7 +13,8 @@ def paid(monkeypatch):
     monkeypatch.setattr(llm, "GROQ_PAID_PRIORITY_ENABLED", True)
     monkeypatch.setattr(llm, "GROQ_API_KEYS", ["free-test", "paid-test"])
     monkeypatch.setattr(llm, "_forced", None)
-    monkeypatch.setattr(llm, "_groq_cooldown", {})
+    monkeypatch.setattr(llm, "_llm_cooldown", {})
+    monkeypatch.setattr(llm, "_llm_strikes", {})
 
 
 def test_selected_functions_only_and_no_background(paid):

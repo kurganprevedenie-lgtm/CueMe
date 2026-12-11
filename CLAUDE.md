@@ -157,6 +157,18 @@ LLM вызывается лениво — только при запросе п�
   `finish_reason=length` с обрубленным концом — ошибка. Обе Gemma — в конце
   каскада Gemini для всех вызовов. Тег проставлен на всех 14 вызовах `_ask`.
   Разовая чистка сохранённого мусора: `ops/clean_llm_garbage.py`.
+  **Кулдаун после 429** (инцидент 2026-12: ~98k HTTP-вызовов/сутки, ~80% —
+  429; с 2026-12-14 у бесплатного Groq 100 запросов/сутки, 10/мин на
+  модель): общий circuit breaker в `llm.py` (`_llm_cooldown`,
+  `_try_acquire`/`_note_ok`/`_note_http_error`) по тройке (провайдер,
+  модель, ключ) во всех путях — Groq (обычный и fast), платный Groq, Gemini
+  (ключи × модели), OpenRouter, Whisper, Vision. 429 — пауза по
+  Retry-After / retryDelay Gemini / «try again in» Groq, иначе 60 с,
+  повторные 429 подряд удваивают паузу до 1 ч, суточный лимит — 1-6 ч;
+  404 и 400 «модель снята» — сутки; 401/403 — весь ключ 15 мин; 5xx — без
+  паузы. Тройка на паузе пропускается без запроса; все на паузе —
+  RateLimitError сразу. После паузы — одна проба (half-open). In-memory,
+  сбрасывается рестартом. Тесты: `tests/test_llm_cooldown.py`.
   Vision (скриншоты) — отдельно, Groq/Gemini (см. `VISION_MODEL` в config.py)
 - HTTP: **httpx** с `trust_env=False` (обход SOCKS-прокси)
 - Хранилище: **SQLite** (bot.db)

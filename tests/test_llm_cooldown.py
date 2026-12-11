@@ -1,0 +1,253 @@
+"""Кулдаун (circuit breaker) по тройке (провайдер, модель, ключ) после 429/404:
+пауза по Retry-After, бэкофф на повторных 429, пропуск без HTTP-запроса —
+во всех провайдерах каскада (инцидент 2026-12: ~98k вызовов/сутки, 80% — 429)."""
+import asyncio
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+
+import httpx
+import pytest
+
+import llm
+
+OK_TEXT = "Привет, давай встретимся в субботу у фонтана."
+G120 = "openai/gpt-oss-120b"
+
+
+@pytest.fixture()
+def clock(monkeypatch):
+    state = {"now": 1000.0}
+    monkeypatch.setattr(llm, "_cooldown_clock", lambda: state["now"])
+    monkeypatch.setattr(llm, "_llm_cooldown", {})
+    monkeypatch.setattr(llm, "_llm_strikes", {})
+    monkeypatch.setattr(llm, "_groq_model_stats", {})
+    monkeypatch.setattr(llm, "_forced", None)
+    monkeypatch.setattr(llm, "GROQ_PAID_PRIORITY_ENABLED", False)
+    return state
+
+
+def _resp(status, text="rate limit", headers=None):
+    return httpx.Response(status, text=text, headers=headers or {})
+
+
+# ── Разбор паузы ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("resp, expected", [
+    (_resp(429, headers={"retry-after": "12"}), 12),
+    (_resp(429, headers={"retry-after": "0.5"}), 0.5),
+    (_resp(429, text='{"error": {"details": [{"retryDelay": "37s"}]}}'), 37),
+    (_resp(429, text="Rate limit reached. Please try again in 2m5.5s. Visit"), 125.5),
+    (_resp(429, text="Please try again in 520ms."), 0.52),
+    (_resp(429, text="Please try again in 1h2m3s."), 3723),
+    (_resp(429), None),
+    (_resp(429, headers={"retry-after": "garbage"}), None),
+])
+def test_retry_after_parsing(resp, expected):
+    got = llm._retry_after_seconds(resp)
+    assert got == (pytest.approx(expected) if expected is not None else None)
+
+
+def test_retry_after_http_date():
+    when = datetime.now(timezone.utc) + timedelta(seconds=120)
+    got = llm._retry_after_seconds(_resp(429, headers={"retry-after": format_datetime(when, usegmt=True)}))
+    assert 110 <= got <= 121
+
+
+def test_retry_after_is_respected(clock):
+    llm._note_http_error("Groq", G120, "k1", _resp(429, headers={"retry-after": "42"}))
+    assert llm._cooldown_left("Groq", G120, "k1") == pytest.approx(42)
+    assert not llm._try_acquire("Groq", G120, "k1")
+    # Другая модель и другой ключ — не затронуты.
+    assert llm._try_acquire("Groq", "openai/gpt-oss-20b", "k1")
+    assert llm._try_acquire("Groq", G120, "k2")
+    clock["now"] += 43
+    assert llm._try_acquire("Groq", G120, "k1")
+
+
+def test_consecutive_429_back_off_and_success_resets(clock):
+    k = ("Groq", G120, "k1")
+    pauses = []
+    for _ in range(8):
+        pauses.append(llm._note_http_error(*k, _resp(429)))
+    assert pauses == [60, 120, 240, 480, 960, 1920, 3600, 3600]
+    llm._note_ok(*k)
+    assert llm._cooldown_left(*k) <= 0
+    assert llm._note_http_error(*k, _resp(429)) == 60
+
+
+def test_short_retry_after_does_not_defeat_backoff(clock):
+    """Провайдер просит 2 с, но модель 429-ит подряд — пауза растёт."""
+    k = ("Groq", G120, "k1")
+    r = lambda: _resp(429, headers={"retry-after": "2"})
+    assert [llm._note_http_error(*k, r()) for _ in range(4)] == [2, 60, 120, 240]
+
+
+def test_daily_quota_long_pause(clock):
+    body = '{"error": {"message": "Quota exceeded for GenerateRequestsPerDayPerProjectPerModel-FreeTier"}}'
+    assert llm._note_http_error("Gemini", "gemini-3.7-flash", "k1", _resp(429, text=body)) == 3600
+    assert llm._note_http_error(
+        "Gemini", "gemini-3.8-flash", "k1", _resp(429, text=body, headers={"retry-after": "99999"})) == 6 * 3600
+
+
+def test_half_open_lets_one_probe_through(clock):
+    k = ("Gemini", "gemma-4-31b-it", "k1")
+    llm._note_http_error(*k, _resp(429))
+    clock["now"] += 61
+    assert llm._try_acquire(*k)       # пробный запрос
+    assert not llm._try_acquire(*k)   # конкурентный — ждёт исхода пробы
+    llm._note_ok(*k)
+    assert llm._try_acquire(*k) and llm._try_acquire(*k)
+
+
+@pytest.mark.parametrize("status, text", [
+    (404, "models/gemini-x is not found for API version v1beta"),
+    (400, '{"error": {"code": "model_decommissioned", "message": "The model has been decommissioned"}}'),
+    (400, "This model is no longer available to new users."),
+])
+def test_gone_model_is_skipped_for_a_day(clock, status, text):
+    k = ("Gemini", "gemini-2.5-flash", "k1")
+    assert llm._note_http_error(*k, _resp(status, text=text)) == 24 * 3600
+    clock["now"] += 23 * 3600
+    assert not llm._try_acquire(*k)
+    assert llm._try_acquire("Gemini", "gemini-3.7-flash", "k1")
+
+
+def test_other_400_sets_no_pause(clock):
+    assert llm._note_http_error("Gemini", "m", "k1", _resp(400, text="invalid argument")) is None
+    assert llm._llm_cooldown == {}
+
+
+def test_bad_key_pauses_all_models_of_that_key(clock):
+    llm._note_http_error("Groq", G120, "k1", _resp(401, text="invalid api key"))
+    assert not llm._try_acquire("Groq", "openai/gpt-oss-20b", "k1")
+    assert llm._try_acquire("Groq", G120, "k2")
+
+
+def test_snapshot_and_groq_stats(clock):
+    llm._note_http_error("Groq", G120, "k1", _resp(429))
+    llm._note_http_error("Groq", G120, "k2", _resp(429))
+    llm._note_http_error("Gemini", "m", "k1", _resp(429))
+    assert llm.get_cooldown_snapshot() == {("Groq", G120): 2, ("Gemini", "m"): 1}
+    assert llm.get_groq_model_stats()["gpt-oss-120b"]["cooldown_keys"] == 2
+
+
+# ── Провайдеры: на паузе — ни одного HTTP-запроса ─────────────────────────────
+
+@pytest.fixture()
+def http(clock, monkeypatch):
+    """limited — множество (провайдер, модель) с ответом 429 (или status из
+    codes); calls — (провайдер, модель, ключ) каждого HTTP-запроса."""
+    state = {"limited": set(), "codes": {}, "calls": []}
+    monkeypatch.setattr(llm, "_groq_keys_rotated", lambda: ["gk1", "gk2"])
+    monkeypatch.setattr(llm, "_gemini_keys_rotated", lambda: ["ek1", "ek2"])
+    monkeypatch.setattr(llm.GeminiProvider, "_MODEL_CASCADE", ["gm-a", "gm-b"])
+    monkeypatch.setattr(llm, "OPENROUTER_API_KEY", "ork")
+
+    async def fake_post(provider, key, client, url, **kw):
+        if "/models/" in url:
+            model = url.split("/models/", 1)[1].split(":", 1)[0]
+        else:
+            model = (kw.get("json") or kw.get("data") or {}).get("model")
+        state["calls"].append((provider, model, key))
+        if (provider, model) in state["limited"]:
+            return httpx.Response(state["codes"].get((provider, model), 429), text="rate limit")
+        if provider == "Gemini":
+            return httpx.Response(200, json={"candidates": [
+                {"content": {"parts": [{"text": OK_TEXT}]}, "finishReason": "STOP"}]})
+        if url == llm._WHISPER_URL:
+            return httpx.Response(200, json={"text": "расшифровка"})
+        return httpx.Response(200, json={"choices": [
+            {"message": {"content": OK_TEXT}, "finish_reason": "stop"}]})
+    monkeypatch.setattr(llm, "_tracked_post", fake_post)
+    return state
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def test_groq_main_path_storm_is_bounded(http, clock, monkeypatch):
+    """Было: каждый _ask бил во все ключи Groq на 429. Теперь за минуту
+    паузы 50 вызовов дают ровно по одному запросу на ключ."""
+    monkeypatch.setattr(llm, "_ordered_providers", lambda: [llm.GroqProvider()])
+    http["limited"] = {("Groq", G120)}
+    for _ in range(50):
+        with pytest.raises(llm.RateLimitError):
+            _run(llm._ask("p", 100, tag="compat"))
+        clock["now"] += 1
+    assert http["calls"] == [("Groq", G120, "gk1"), ("Groq", G120, "gk2")]
+    clock["now"] += 11  # пауза 60 с истекла — по одной пробе на ключ
+    with pytest.raises(llm.RateLimitError):
+        _run(llm._ask("p", 100, tag="compat"))
+    assert len(http["calls"]) == 4
+    # Повторный 429 — пауза удвоилась.
+    assert llm._cooldown_left("Groq", G120, "gk1") == pytest.approx(120)
+
+
+def test_gemini_skips_limited_pair_and_raises_without_http_when_all_paused(http):
+    http["limited"] = {("Gemini", "gm-a")}
+    assert _run(llm.GeminiProvider().ask("p", 100)) == OK_TEXT
+    assert http["calls"] == [("Gemini", "gm-a", "ek1"), ("Gemini", "gm-b", "ek1")]
+    http["calls"].clear()
+    assert _run(llm.GeminiProvider().ask("p", 100)) == OK_TEXT
+    assert http["calls"] == [("Gemini", "gm-b", "ek1")]  # gm-a на ek1 — на паузе
+
+    http["limited"] = {("Gemini", "gm-a"), ("Gemini", "gm-b")}
+    http["calls"].clear()
+    with pytest.raises(llm.RateLimitError):
+        _run(llm.GeminiProvider().ask("p", 100))
+    # ek1/gm-a уже на паузе; остальные три пары — по одному запросу.
+    assert sorted(http["calls"]) == [
+        ("Gemini", "gm-a", "ek2"), ("Gemini", "gm-b", "ek1"), ("Gemini", "gm-b", "ek2")]
+    http["calls"].clear()
+    with pytest.raises(llm.RateLimitError):
+        _run(llm.GeminiProvider().ask("p", 100))
+    assert http["calls"] == []
+
+
+def test_gemini_404_model_is_skipped(http, clock):
+    http["limited"] = {("Gemini", "gm-a")}
+    http["codes"] = {("Gemini", "gm-a"): 404}
+    _run(llm.GeminiProvider().ask("p", 100))
+    clock["now"] += 3 * 3600
+    http["calls"].clear()
+    _run(llm.GeminiProvider().ask("p", 100))
+    assert ("Gemini", "gm-a", "ek1") not in http["calls"]
+
+
+def test_gemini_5xx_sets_no_pause(http):
+    http["limited"] = {("Gemini", "gm-a")}
+    http["codes"] = {("Gemini", "gm-a"): 503}
+    _run(llm.GeminiProvider().ask("p", 100))
+    assert llm._llm_cooldown == {}
+
+
+def test_openrouter_429_pauses(http):
+    http["limited"] = {("OpenRouter", "openrouter/free")}
+    for _ in range(3):
+        with pytest.raises(llm.RateLimitError):
+            _run(llm.OpenRouterProvider().ask("p", 100))
+    assert len(http["calls"]) == 1
+
+
+def test_whole_cascade_makes_no_calls_while_everything_is_paused(http, monkeypatch):
+    monkeypatch.setattr(llm, "_ordered_providers", lambda: [
+        llm.GroqProvider(), llm.GeminiProvider(), llm.OpenRouterProvider()])
+    http["limited"] = {("Groq", G120), ("Gemini", "gm-a"), ("Gemini", "gm-b"),
+                       ("OpenRouter", "openrouter/free")}
+    with pytest.raises(llm.RateLimitError):
+        _run(llm._ask("p", 100, tag="compat"))
+    assert len(http["calls"]) == 2 + 4 + 1
+    http["calls"].clear()
+    with pytest.raises(llm.RateLimitError):
+        _run(llm._ask("p", 100, tag="compat"))
+    assert http["calls"] == []
+
+
+def test_whisper_skips_paused_key(http):
+    http["limited"] = {("Groq", llm._WHISPER_MODEL)}
+    assert _run(llm._groq_transcribe(b"x", "v.ogg")) == ""
+    assert len(http["calls"]) == 2
+    http["calls"].clear()
+    assert _run(llm._groq_transcribe(b"x", "v.ogg")) == ""
+    assert http["calls"] == []
