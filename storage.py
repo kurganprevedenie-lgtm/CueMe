@@ -1209,6 +1209,22 @@ def get_style_card(user_telegram_id: str) -> str | None:
         return row["card_text"] if row else None
 
 
+def get_style_card_updated_at(user_telegram_id: str) -> datetime | None:
+    """Когда общий портрет последний раз сохранён (UTC); None — портрета нет."""
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT updated_at FROM style_cards WHERE user_telegram_id = ?",
+            (user_telegram_id,),
+        ).fetchone()
+    if not row or not row["updated_at"]:
+        return None
+    try:
+        dt = datetime.fromisoformat(row["updated_at"])
+    except (TypeError, ValueError):
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
 def delete_style_card(user_telegram_id: str) -> None:
     with _conn() as conn:
         conn.execute(

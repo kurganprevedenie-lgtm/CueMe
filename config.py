@@ -170,6 +170,12 @@ VISION_MODEL = os.getenv("VISION_MODEL", "qwen/qwen3.6-27b")
 
 REBUILD_THRESHOLD = int(os.getenv("REBUILD_THRESHOLD", "50"))
 REBUILD_INACTIVITY_DAYS = 14
+# Общий портрет («модель себя», overall_style) собирается по ВСЕМ карточкам
+# контактов пользователя. Было: заново после КАЖДОЙ фоновой пересборки любого
+# контакта — по журналу 08–10.12 это ~54% всех токенов (~13 млн/сутки, ~8 тыс.
+# входных токенов на вызов). Теперь фон обновляет его не чаще раза в N часов
+# на пользователя; пока не пора — работает прежний портрет. 0 — как раньше.
+OVERALL_STYLE_REFRESH_HOURS = float(os.getenv("OVERALL_STYLE_REFRESH_HOURS", "24"))
 # Откат на прежний промпт и прежние ключи кэша для «Ответа с CueMe».
 ADAPTIVE_REPLY_PROMPT = os.getenv("ADAPTIVE_REPLY_PROMPT", "1") == "1"
 SAMPLE_SIZE = int(os.getenv("SAMPLE_SIZE", "150"))

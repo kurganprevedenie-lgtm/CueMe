@@ -121,5 +121,6 @@ def test_garbage_is_not_saved_to_ideal_date_cache(monkeypatch):
 def test_gemma_goes_last_for_regular_calls():
     llm._llm_fast.set(False)
     cascade = llm.GeminiProvider()._cascade_for_call()
-    assert cascade[-2:] == ["gemma-4-26b-a4b-it", "gemma-4-31b-it"]
+    assert cascade[-1] == "gemma-4-26b-a4b-it"
+    assert cascade[0] == "gemini-3.5-flash-lite"
     assert not cascade[0].startswith("gemma-")

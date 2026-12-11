@@ -14,6 +14,7 @@ from aiogram import Bot
 from aiogram.fsm.state import State, StatesGroup
 from config import (
     FIRST_BUILD_THRESHOLD,
+    OVERALL_STYLE_REFRESH_HOURS,
     REBUILD_INACTIVITY_DAYS,
     REBUILD_THRESHOLD,
     REFRESH_SAMPLES_EVERY_N,
@@ -40,6 +41,7 @@ from storage import (
     get_my_style_per_contact,
     get_running_notes,
     get_style_card,
+    get_style_card_updated_at,
     get_user,
     save_interaction_card,
     save_message_samples,
@@ -225,6 +227,18 @@ def _background_rebuild_tier(owner_user_id: str) -> Literal["premium", "trial"] 
     return None
 
 
+def _overall_style_due(owner_user_id: str) -> bool:
+    """Пора ли фону пересобрать общий портрет: его ещё нет, или он старше
+    OVERALL_STYLE_REFRESH_HOURS. Пересборка карточки контакта портрет больше
+    не обновляет каждый раз (см. OVERALL_STYLE_REFRESH_HOURS в config.py)."""
+    if OVERALL_STYLE_REFRESH_HOURS <= 0:
+        return True
+    updated = get_style_card_updated_at(owner_user_id)
+    if updated is None:
+        return True
+    return datetime.now(timezone.utc) - updated >= timedelta(hours=OVERALL_STYLE_REFRESH_HOURS)
+
+
 def _rebuild_on_cooldown(tier: str) -> bool:
     until = app_state._rebuild_premium_cooldown_until if tier == "premium" else app_state._rebuild_cooldown_until
     return time.monotonic() < until
@@ -286,7 +300,7 @@ async def _maybe_rebuild(owner_user_id: str, contact_id: int, bot: Bot | None = 
             await asyncio.to_thread(_refresh_samples, owner_user_id, contact_id)
             logging.info("auto-rebuild start: contact_id=%s (new=%s, first=%s)", contact_id, total - last, is_first)
             ok = await _rebuild_contact(owner_user_id, contact_id)
-            if ok:
+            if ok and await asyncio.to_thread(_overall_style_due, owner_user_id):
                 per_contact = await asyncio.to_thread(get_all_per_contact_style_cards, owner_user_id)
                 if per_contact:
                     overall = await build_overall_style(per_contact)

@@ -1112,16 +1112,24 @@ class GeminiProvider(LLMProvider):
     # new users" (модель реально снята с обслуживания), остальные —
     # 429 quota exceeded, толку от неё в каскаде ноль, только тратит
     # время на заведомо провальную попытку.
+    # 2026-12-11: порядок по журналу расхода 08–10.12 (успешных ответов
+    # от всех попыток / среднее время успешного / прошло проверку ответа):
+    #   gemini-3.5-flash-lite   47% / 5.1 с / 6626 из 6637 — лучшая, первой
+    #   gemini-3.1-flash-lite   20% / 5.5 с / 3595 из 3596
+    #   gemini-3-flash-preview   2% / 6.7 с;  gemini-3.6-flash 1% / 10.6 с
+    #   gemma-4-26b-a4b-it      15% / 25 с — медленная, в конце (см. ниже)
+    # Убраны (за 3 дня ~2.5 тыс. запросов в сутки каждая, успешных почти 0):
+    #   gemini-3.7-flash (0), gemini-3.5-flash (0), gemini-3.8-flash
+    #   (4 в сутки, 35 с), gemma-4-31b-it (8 в сутки, 65 с). Было:
+    #   ["gemma-4-26b-a4b-it", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite",
+    #    "gemini-3.7-flash", "gemini-3.8-flash", "gemini-3-flash-preview",
+    #    "gemini-3.5-flash", "gemini-3.6-flash", "gemma-4-31b-it"]
     _MODEL_CASCADE = [
-        "gemma-4-26b-a4b-it",
-        "gemini-3.1-flash-lite",
         "gemini-3.5-flash-lite",
-        "gemini-3.7-flash",
-        "gemini-3.8-flash",
+        "gemini-3.1-flash-lite",
         "gemini-3-flash-preview",  # «3 Flash» — нет отдельного non-preview id
-        "gemini-3.5-flash",
         "gemini-3.6-flash",
-        "gemma-4-31b-it",  # нестабильна на большинстве ключей — в конец, не в начало
+        "gemma-4-26b-a4b-it",  # _cascade_for_call всё равно ставит Gemma в конец
         # gemini-2.5-flash-lite НЕ включена — живая проверка вернула 404
         # "no longer available to new users", Google сам указывает вместо
         # неё gemini-3.5-flash-lite (уже есть в списке выше, тир Lite).
