@@ -167,6 +167,14 @@ GEMINI_PROXY = os.getenv("GEMINI_PROXY")
 
 # Vision — распознавание текста со скриншотов (Groq, аналог Whisper для голоса).
 VISION_MODEL = os.getenv("VISION_MODEL", "qwen/qwen3.6-27b")
+# Расшифровка голосовых из business-чатов (Whisper). Было: каждое голосовое во
+# всех подключённых чатах — ~12.6 тыс. запросов/сутки (журнал 27.11–10.12),
+# больше всего остального вместе, а с 14.12 у бесплатного Groq 100/сутки на
+# модель. Выключено: голосовое сохраняется файлом (voice_file_id) — пересылка
+# при удалении и мини-апп работают как раньше, но в text расшифровки нет, и
+# в карточки стиля/анализ голосовые больше не попадают. Голосовое, которое
+# пользователь сам пересылает боту («Ответ с CueMe»), расшифровывается всегда.
+BUSINESS_VOICE_TRANSCRIPTION = os.getenv("BUSINESS_VOICE_TRANSCRIPTION", "0") == "1"
 
 REBUILD_THRESHOLD = int(os.getenv("REBUILD_THRESHOLD", "50"))
 REBUILD_INACTIVITY_DAYS = 14

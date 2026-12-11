@@ -28,7 +28,7 @@ from aiogram.types import (
     ReplyKeyboardRemove,
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from config import CONNECT_EFFECT_ID
+from config import BUSINESS_VOICE_TRANSCRIPTION, CONNECT_EFFECT_ID
 from ui_emoji import icon
 from storage import (
     find_contact_by_original_id,
@@ -400,7 +400,9 @@ async def handle_business_message(event: Message, bot: Bot) -> None:
     owner_id  = conn_row["owner_user_id"]
     direction = "out" if sender_id == owner_id else "in"
     chat_ref  = _chat_ref(event.chat.id)
-    text, is_voice = await _message_text(bot, event)  # голосовое → текст через Whisper
+    # Было: всегда голосовое → текст через Whisper. Теперь только при
+    # BUSINESS_VOICE_TRANSCRIPTION=1; файл голосового сохраняется в любом случае.
+    text, is_voice = await _message_text(bot, event, transcribe=BUSINESS_VOICE_TRANSCRIPTION)
     date      = event.date.isoformat()
     # Самое большое разрешение — для просмотра в /export (см. tools/export.py).
     # event.caption уже попал в text через _message_text выше, если было.

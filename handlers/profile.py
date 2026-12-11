@@ -461,12 +461,16 @@ def _msg_meta(text: str | None, is_voice: bool = False) -> dict:
     return meta
 
 
-async def _message_text(bot: Bot, event: Message) -> tuple[str | None, bool]:
-    """Возвращает (текст, было_голосовое). Голосовое расшифровывается через Whisper."""
+async def _message_text(bot: Bot, event: Message, transcribe: bool = True) -> tuple[str | None, bool]:
+    """Возвращает (текст, было_голосовое). Голосовое расшифровывается через Whisper.
+    transcribe=False — без расшифровки (и без скачивания): (None, True) для
+    голосового/аудио, см. BUSINESS_VOICE_TRANSCRIPTION."""
     text = event.text or event.caption
     if text:
         return text, False
     media = event.voice or event.audio
+    if media and not transcribe:
+        return None, True
     if media:
         try:
             buf = await bot.download(media)
