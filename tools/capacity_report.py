@@ -4,6 +4,9 @@
 в бесплатные лимиты. Читает только агрегаты: usage.jsonl (llm_usage.py) и таблицу
 events в bot.db (только чтение). Тексты, промпты и ключи не читает и не печатает.
 Telegram ID в вывод не попадают, только счётчики.
+
+Лог большой (~100 МБ/сутки), а на сервере мало памяти, поэтому читаем построчно:
+файлы старше периода пропускаем по дате в имени, из строк храним только нужные поля.
 """
 import argparse
 import json
@@ -12,7 +15,45 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from llm_usage_report import read_events
+from llm_usage import usage_dir
+
+API_FIELDS = ("started_at", "provider", "model", "input_tokens", "output_tokens",
+              "outcome", "http_status", "action_id", "function")
+
+
+def log_files(directory, since):
+    """usage.jsonl и ротированные usage.jsonl.YYYY-MM-DD (ротация в полночь UTC,
+    суффикс = дата событий в файле), кроме тех, что целиком раньше периода."""
+    first = (since - timedelta(days=1)).strftime("%Y-%m-%d")
+    for path in sorted(directory.glob("usage.jsonl*")):
+        suffix = path.name[len("usage.jsonl."):]
+        if path.is_file() and not (len(suffix) == 10 and suffix < first):
+            yield path
+
+
+def scan(directory, since):
+    """Один проход по логу: API-вызовы за период (только нужные поля) и id успешных действий."""
+    api, action_ids = {}, set()
+    for path in log_files(directory, since):
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict) or e.get("schema") != 1:
+                    continue
+                kind = e.get("type")
+                if kind == "action":
+                    if e.get("origin") == "user" and e.get("outcome") == "ok" and e.get("action_id"):
+                        action_ids.add(e["action_id"])
+                elif kind == "api" and e.get("origin") != "benchmark":
+                    try:
+                        if datetime.fromisoformat(e["started_at"]).astimezone(timezone.utc) >= since:
+                            api[e["request_id"]] = {k: e.get(k) for k in API_FIELDS}
+                    except (KeyError, ValueError, TypeError):
+                        pass
+    return api, action_ids
 
 # Лимиты бесплатного тарифа Groq с 14.12.2026 (по рассылке Groq, в доках на 11.12 их ещё нет)
 GROQ_NEW = dict(rpd=100, rpm=10)
@@ -36,16 +77,7 @@ def main():
     a = ap.parse_args()
 
     since = datetime.now(timezone.utc) - timedelta(days=a.days)
-    events, _ = read_events(a.logs_dir)
-    api = {}
-    for e in events:
-        if e.get("type") != "api" or e.get("origin") == "benchmark":
-            continue
-        try:
-            if datetime.fromisoformat(e["started_at"]).astimezone(timezone.utc) >= since:
-                api[e["request_id"]] = e
-        except (KeyError, ValueError):
-            pass
+    api, actions = scan(a.logs_dir or usage_dir(), since)
     rows = list(api.values())
     print(f"Период: {a.days} дн., API-вызовов в логе: {len(rows)}")
     if not rows:
@@ -86,8 +118,6 @@ def main():
               f"пик {peak_min}/мин (лимит {GROQ_NEW['rpm']}), дней сверх нового лимита: {over_new} из {len(days)}")
 
     # 3) стоимость одного действия пользователя
-    actions = {e["action_id"]: e for e in events if e.get("type") == "action" and e.get("origin") == "user"
-               and e.get("outcome") == "ok"}
     calls = [r for r in rows if r.get("action_id") in actions]
     by_fn = defaultdict(lambda: dict(n=set(), tok=0, c=0))
     for r in calls:
