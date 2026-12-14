@@ -183,6 +183,13 @@
  },
  {
   "event": "message",
+  "callback": "cmd_tokens",
+  "filters": [
+   "Command(commands=['tokens'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
+  ]
+ },
+ {
+  "event": "message",
   "callback": "cmd_apistatus",
   "filters": [
    "Command(commands=['apistatus'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"

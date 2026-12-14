@@ -207,7 +207,7 @@ class GenderGateMiddleware(BaseMiddleware):
 # событие и покажет выбор пола.
 
 _ADMIN_COMMANDS = {
-    "users", "export", "provider", "apistatus", "sources", "inspect",
+    "users", "export", "provider", "apistatus", "tokens", "sources", "inspect",
     "suggestion_stats", "funnel_status", "test_reminders", "broadcast_admin",
     "broadcast_deleted_messages", "broadcast_deleted_paywall",
     "broadcast_invite", "broadcast_price_drop", "gift_premium", "emoji_preview",

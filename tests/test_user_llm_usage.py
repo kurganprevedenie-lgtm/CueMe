@@ -120,3 +120,21 @@ def test_flush_writes_and_keeps_rows_on_failure(db, monkeypatch):
     monkeypatch.setattr(storage, "add_user_llm_usage", broken)
     app_state._flush_user_llm_usage_once()
     assert llm_usage.drain_user_usage()[0][5] == 100  # строка вернулась в память
+
+
+# ── /tokens ───────────────────────────────────────────────────────────────────
+
+def test_tokens_table_format(db):
+    from handlers import admin_tools
+    storage.upsert_user("1", "user1")
+    storage.add_user_llm_usage([
+        ("1", "2026-12-14", "user", 10, 9, 30_000, 10_000, 0, 0.0),
+        ("1", "2026-12-14", "background", 4, 4, 50_000, 10_000, 0, 0.0),
+        ("2", "2026-12-14", "user", 3, 3, 2_000, 500, 0, 0.0),
+    ])
+    rows = storage.top_llm_users("2026-12-14")
+    totals = storage.llm_usage_totals("2026-12-14")
+    assert totals == {"users": 2, "api_calls": 17, "total_tokens": 102_500}
+    text = admin_tools._format_tokens_table(rows, totals, 1)
+    assert "<pre>" in text and "100.0k" in text and " 60%" in text and "2.5k" in text
+    assert "данных пока нет" in admin_tools._format_tokens_table([], totals, 7)

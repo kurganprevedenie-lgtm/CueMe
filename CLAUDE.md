@@ -184,7 +184,8 @@ LLM вызывается лениво — только при запросе п�
   middleware — `from_user`, фон — `set_action_user(owner)` в `_maybe_rebuild`),
   копится в памяти и раз в минуту пишется `app_state._flush_user_llm_usage`
   (и при остановке). Журнал JSONL по-прежнему без user_id. Чтение:
-  `storage.get_user_llm_usage`, `storage.top_llm_users`. Тесты:
+  `storage.get_user_llm_usage`, `storage.top_llm_users`; админ-команда
+  `/tokens [дни]` — таблица топ-20 по токенам (доля фона). Тесты:
   `tests/test_user_llm_usage.py`.
   **Flood control Telegram** (инцидент 2026-12-14, пачки пересланных
   сообщений): в режиме диалога (`ReplyHelp`/`LiveDialogue.waiting_for_incoming`)

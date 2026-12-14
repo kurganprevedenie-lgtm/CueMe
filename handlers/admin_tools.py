@@ -12,7 +12,7 @@ import logging
 import time
 import re
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from aiogram import Bot, F
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import Command, CommandObject
@@ -37,6 +37,8 @@ from llm import (
 from compatibility_metrics import MOSCOW_TZ
 from tools.export import extract_conversation, to_html, to_text
 from storage import (
+    llm_usage_totals,
+    top_llm_users,
     count_biz_messages_for_contact as count_biz_messages_for_contact,
     count_imported_messages as count_imported_messages,
     event_counts_by_user,
@@ -1789,6 +1791,50 @@ def _format_apistatus(snapshot: dict[tuple[str, str], dict]) -> str:
         blocks.append("\n".join(lines))
 
     return "\n\n".join(blocks) if blocks else "Пока нет ни одного вызова с последнего рестарта."
+
+
+# ── /tokens — кто сколько тратит нейронок (таблица user_llm_usage) ──────────
+
+def _fmt_tokens(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}k"
+    return str(n)
+
+
+def _format_tokens_table(rows, totals: dict, days: int) -> str:
+    title = "сегодня" if days == 1 else f"за {days} дн."
+    if not rows:
+        return f"🧮 Расход нейронок {title}: данных пока нет (учёт с 14.12, пишется раз в минуту)."
+    head = f"{'#':>2} {'Пользователь':<16} {'Вызовы':>6} {'Токены':>7} {'Фон':>4}"
+    lines = [head, "─" * len(head)]
+    for i, r in enumerate(rows, 1):
+        name = f"@{r['username']}" if r["username"] else str(r["telegram_id"])
+        bg = r["background_tokens"] * 100 // r["total_tokens"] if r["total_tokens"] else 0
+        lines.append(f"{i:>2} {name[:16]:<16} {r['api_calls']:>6} {_fmt_tokens(r['total_tokens']):>7} {bg:>3}%")
+    return (
+        f"🧮 <b>Расход нейронок {title}</b>\n"
+        f"Всего: {totals['users']} польз., {totals['api_calls']} вызовов, "
+        f"{_fmt_tokens(totals['total_tokens'])} токенов\n\n"
+        f"<pre>{html.escape(chr(10).join(lines))}</pre>\n"
+        "Фон — доля токенов на авто-пересборку карточек этого пользователя.\n"
+        "/tokens 1 — сегодня, /tokens 30 — за месяц."
+    )
+
+
+@dp.message(Command("tokens"))
+async def cmd_tokens(message: Message, command: CommandObject) -> None:
+    if not _is_admin(message.from_user.id):
+        return
+    try:
+        days = max(1, min(int((command.args or "7").strip()), 365))
+    except ValueError:
+        days = 7
+    since = (datetime.now(timezone.utc).date() - timedelta(days=days - 1)).isoformat()
+    rows = await asyncio.to_thread(top_llm_users, since, 20)
+    totals = await asyncio.to_thread(llm_usage_totals, since)
+    await message.answer(_format_tokens_table(rows, totals, days), parse_mode="HTML")
 
 
 @dp.message(Command("apistatus"))

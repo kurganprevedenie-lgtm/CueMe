@@ -2183,18 +2183,38 @@ def get_user_llm_usage(telegram_id: str, since_day: str | None = None) -> dict:
 
 
 def top_llm_users(since_day: str, limit: int = 20) -> list[sqlite3.Row]:
-    """Самые «прожорливые» пользователи с since_day: telegram_id, вызовы, токены."""
+    """Самые «прожорливые» пользователи с since_day: telegram_id, username,
+    вызовы, токены (всего и фоновые — пересборка его карточек)."""
     with _conn() as conn:
         return conn.execute(
             """
-            SELECT telegram_id, SUM(api_calls) AS api_calls, SUM(ok_calls) AS ok_calls,
-                   SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
-                   SUM(input_tokens + output_tokens) AS total_tokens, SUM(cost_usd) AS cost_usd
-            FROM user_llm_usage WHERE day >= ?
-            GROUP BY telegram_id ORDER BY total_tokens DESC LIMIT ?
+            SELECT u.telegram_id, users.telegram_username AS username,
+                   SUM(u.api_calls) AS api_calls, SUM(u.ok_calls) AS ok_calls,
+                   SUM(u.input_tokens) AS input_tokens, SUM(u.output_tokens) AS output_tokens,
+                   SUM(u.input_tokens + u.output_tokens) AS total_tokens,
+                   SUM(CASE WHEN u.origin = 'background'
+                            THEN u.input_tokens + u.output_tokens ELSE 0 END) AS background_tokens,
+                   SUM(u.cost_usd) AS cost_usd
+            FROM user_llm_usage u LEFT JOIN users ON users.telegram_id = u.telegram_id
+            WHERE u.day >= ?
+            GROUP BY u.telegram_id ORDER BY total_tokens DESC LIMIT ?
             """,
             (since_day, limit),
         ).fetchall()
+
+
+def llm_usage_totals(since_day: str) -> dict:
+    """Итог по всем пользователям с since_day: пользователей, вызовов, токенов."""
+    with _conn() as conn:
+        row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT telegram_id), COALESCE(SUM(api_calls), 0),
+                   COALESCE(SUM(input_tokens + output_tokens), 0)
+            FROM user_llm_usage WHERE day >= ?
+            """,
+            (since_day,),
+        ).fetchone()
+    return dict(users=row[0], api_calls=row[1], total_tokens=row[2])
 
 
 def count_successful_referrals(telegram_id: str) -> int:
