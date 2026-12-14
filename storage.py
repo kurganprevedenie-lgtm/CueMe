@@ -305,6 +305,25 @@ def init_db() -> None:
                 match_kind           TEXT NOT NULL,   -- 'exact' (ratio>=0.85) | 'edited' (0.5-0.85)
                 created_at           TEXT NOT NULL
             );
+
+            -- Расход нейронок по пользователям (с 2026-12-14): сколько
+            -- HTTP-вызовов и токенов ушло на пользователя за день. origin —
+            -- 'user' (его собственные действия) или 'background'
+            -- (авто-пересборка его карточек). Пишет app_state._flush_user_llm_usage
+            -- раз в минуту из llm_usage.drain_user_usage. cost_usd — расчёт по
+            -- тарифу llm_pricing (0 для бесплатных/неизвестных), не списание.
+            CREATE TABLE IF NOT EXISTS user_llm_usage (
+                telegram_id       TEXT NOT NULL,
+                day               TEXT NOT NULL,   -- UTC, YYYY-MM-DD
+                origin            TEXT NOT NULL,
+                api_calls         INTEGER NOT NULL DEFAULT 0,
+                ok_calls          INTEGER NOT NULL DEFAULT 0,
+                input_tokens      INTEGER NOT NULL DEFAULT 0,
+                output_tokens     INTEGER NOT NULL DEFAULT 0,
+                reasoning_tokens  INTEGER NOT NULL DEFAULT 0,
+                cost_usd          REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY (telegram_id, day, origin)
+            );
         """)
         _migrate_tribute_payment_identity(conn)
         _create_index_if_missing(
@@ -2119,6 +2138,63 @@ def get_latest_star_payment(telegram_id: str) -> sqlite3.Row | None:
             """,
             (telegram_id,),
         ).fetchone()
+
+
+def add_user_llm_usage(rows) -> None:
+    """Прибавить расход (строки llm_usage.drain_user_usage) к user_llm_usage."""
+    if not rows:
+        return
+    with _conn() as conn:
+        conn.executemany(
+            """
+            INSERT INTO user_llm_usage
+                (telegram_id, day, origin, api_calls, ok_calls,
+                 input_tokens, output_tokens, reasoning_tokens, cost_usd)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(telegram_id, day, origin) DO UPDATE SET
+                api_calls        = api_calls        + excluded.api_calls,
+                ok_calls         = ok_calls         + excluded.ok_calls,
+                input_tokens     = input_tokens     + excluded.input_tokens,
+                output_tokens    = output_tokens    + excluded.output_tokens,
+                reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
+                cost_usd         = cost_usd         + excluded.cost_usd
+            """,
+            rows,
+        )
+
+
+def get_user_llm_usage(telegram_id: str, since_day: str | None = None) -> dict:
+    """Сумма расхода пользователя (с since_day включительно, иначе за всё
+    время): {"api_calls", "ok_calls", "input_tokens", "output_tokens",
+    "reasoning_tokens", "total_tokens", "cost_usd"}."""
+    with _conn() as conn:
+        row = conn.execute(
+            """
+            SELECT COALESCE(SUM(api_calls), 0), COALESCE(SUM(ok_calls), 0),
+                   COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                   COALESCE(SUM(reasoning_tokens), 0), COALESCE(SUM(cost_usd), 0)
+            FROM user_llm_usage WHERE telegram_id = ? AND day >= ?
+            """,
+            (telegram_id, since_day or ""),
+        ).fetchone()
+    calls, ok, i, o, r, cost = row
+    return dict(api_calls=calls, ok_calls=ok, input_tokens=i, output_tokens=o,
+                reasoning_tokens=r, total_tokens=i + o, cost_usd=cost)
+
+
+def top_llm_users(since_day: str, limit: int = 20) -> list[sqlite3.Row]:
+    """Самые «прожорливые» пользователи с since_day: telegram_id, вызовы, токены."""
+    with _conn() as conn:
+        return conn.execute(
+            """
+            SELECT telegram_id, SUM(api_calls) AS api_calls, SUM(ok_calls) AS ok_calls,
+                   SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+                   SUM(input_tokens + output_tokens) AS total_tokens, SUM(cost_usd) AS cost_usd
+            FROM user_llm_usage WHERE day >= ?
+            GROUP BY telegram_id ORDER BY total_tokens DESC LIMIT ?
+            """,
+            (since_day, limit),
+        ).fetchall()
 
 
 def count_successful_referrals(telegram_id: str) -> int:

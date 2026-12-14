@@ -4,7 +4,7 @@
 Порядок регистрации хендлеров задаёт main.py порядком импорта модулей —
 этот модуль нельзя импортировать раньше предыдущих (см. tests/test_handler_registry.py)."""
 import asyncio
-from llm_usage import background_usage
+from llm_usage import background_usage, set_action_user
 import logging
 import time
 from contextlib import AsyncExitStack
@@ -247,6 +247,7 @@ def _rebuild_on_cooldown(tier: str) -> bool:
 
 @background_usage
 async def _maybe_rebuild(owner_user_id: str, contact_id: int, bot: Bot | None = None) -> None:
+    set_action_user(owner_user_id)  # расход фона — на владельца карточек (user_llm_usage)
     # (было `global …`: имя живёт в другом модуле — обращение по ссылке ниже)
     if contact_id in _rebuilding or contact_id in _rebuild_checking:
         return

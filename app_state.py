@@ -317,6 +317,30 @@ async def _edit_or_keep(target: Message, text: str) -> Message:
 _LOOP_LAG_WARN_SECONDS = 2.0
 
 
+_USER_LLM_USAGE_FLUSH_SECONDS = 60
+
+
+def _flush_user_llm_usage_once() -> None:
+    """Расход нейронок по пользователям из памяти (llm_usage) → bot.db.
+    При ошибке записи строки возвращаются в память, ничего не теряется."""
+    import llm_usage
+    from storage import add_user_llm_usage
+    rows = llm_usage.drain_user_usage()
+    if not rows:
+        return
+    try:
+        add_user_llm_usage(rows)
+    except Exception:
+        llm_usage.restore_user_usage(rows)
+        logging.exception("user_llm_usage: не удалось записать расход, повторю позже")
+
+
+async def _flush_user_llm_usage() -> None:
+    while True:
+        await asyncio.sleep(_USER_LLM_USAGE_FLUSH_SECONDS)
+        await asyncio.to_thread(_flush_user_llm_usage_once)
+
+
 async def _watch_event_loop_lag() -> None:
     while True:
         t0 = time.monotonic()

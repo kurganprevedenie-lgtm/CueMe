@@ -177,6 +177,15 @@ LLM вызывается лениво — только при запросе п�
   `tests/test_llm_cooldown.py`. Плюс часовой бюджет фона
   `BACKGROUND_LLM_CALLS_PER_HOUR` (60): сверх него фоновый `_ask` сразу
   `RateLimitError` без запросов — после 14.12 фон разгонялся до ~700 вызовов/ч.
+  **Расход нейронок по пользователям** (с 2026-12-14): таблица
+  `user_llm_usage` в bot.db (пользователь × день UTC × origin user/background:
+  вызовы, успешные, input/output/reasoning токены, расчётный cost_usd по
+  `llm_pricing`). Пользователь берётся из действия (`llm_usage.Action.user_id`:
+  middleware — `from_user`, фон — `set_action_user(owner)` в `_maybe_rebuild`),
+  копится в памяти и раз в минуту пишется `app_state._flush_user_llm_usage`
+  (и при остановке). Журнал JSONL по-прежнему без user_id. Чтение:
+  `storage.get_user_llm_usage`, `storage.top_llm_users`. Тесты:
+  `tests/test_user_llm_usage.py`.
   **Flood control Telegram** (инцидент 2026-12-14, пачки пересланных
   сообщений): в режиме диалога (`ReplyHelp`/`LiveDialogue.waiting_for_incoming`)
   входящие идут через `reply._serialize_incoming` — первое сразу, всё, что

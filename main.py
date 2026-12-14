@@ -35,7 +35,7 @@ from config import (  # noqa: E402
 )
 from llm import get_invalid_output_counts, set_invalid_output_hook  # noqa: E402
 from storage import init_db, record_event  # noqa: E402
-from app_state import _watch_event_loop_lag, dp  # noqa: E402
+from app_state import _flush_user_llm_usage, _flush_user_llm_usage_once, _watch_event_loop_lag, dp  # noqa: E402
 from handlers.referrals_gate import _reconcile_promo_channel_premium  # noqa: E402
 from handlers.stars_tribute import _start_tribute_webhook_server  # noqa: E402
 from ui_emoji import install_ui_emoji  # noqa: E402
@@ -130,7 +130,16 @@ async def main() -> None:
     ])
     asyncio.create_task(_reconcile_promo_channel_premium(bot))
     asyncio.create_task(_watch_event_loop_lag())
+    asyncio.create_task(_flush_user_llm_usage())
     await _start_tribute_webhook_server(bot)  # no-op, если TRIBUTE_API_KEY не задан
+    try:
+        await _start_polling(bot)
+    finally:
+        # Последняя минута расхода по пользователям — в БД перед остановкой.
+        _flush_user_llm_usage_once()
+
+
+async def _start_polling(bot: Bot) -> None:
     await dp.start_polling(
         bot,
         allowed_updates=[

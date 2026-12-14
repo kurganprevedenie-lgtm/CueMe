@@ -2,6 +2,11 @@
 
 JSONL отдельно от bot.db; ошибки учёта не ломают генерацию. Для инвойса
 необходима сверка кабинета провайдера. reasoning — часть output, не добавка.
+
+Расход по пользователям (с 2026-12-14) в журнал НЕ пишется: он копится в
+памяти (_user_totals, ключ — пользователь, день UTC, origin) и раз в
+минуту уходит в bot.db (storage.add_user_llm_usage, таблица
+user_llm_usage) — см. drain_user_usage и app_state._flush_user_llm_usage.
 """
 import contextvars
 import functools
@@ -65,11 +70,14 @@ class Action:
     requests: int = 0
     tags: set = field(default_factory=set)
     outcome: str | None = None
+    # Telegram ID пользователя, чьё это действие (или чьи карточки
+    # пересобирает фон). Только для учёта в bot.db, в журнал не попадает.
+    user_id: str | None = None
 
 
 @contextmanager
-def action_scope(origin, purpose):
-    action = Action(origin, purpose)
+def action_scope(origin, purpose, user_id=None):
+    action = Action(origin, purpose, user_id=str(user_id) if user_id is not None else None)
     token = _action.set(action)
     try:
         yield action
@@ -91,6 +99,13 @@ def note_outcome(status):
         current.outcome = status
 
 
+def set_action_user(user_id):
+    """Приписать текущее действие пользователю (для фона — владельцу карточек)."""
+    current = _action.get()
+    if current and user_id is not None:
+        current.user_id = str(user_id)
+
+
 def current_origin():
     current = _action.get()
     return current.origin if current else None
@@ -98,7 +113,8 @@ def current_origin():
 
 class UsageActionMiddleware:
     async def __call__(self, handler, event, data):
-        with action_scope("user", "telegram_update"):
+        user = getattr(getattr(event, "from_user", None), "id", None)
+        with action_scope("user", "telegram_update", user_id=user):
             return await handler(event, data)
 
 
@@ -222,6 +238,46 @@ def _request_end(request, elapsed_ms, response=None, error_type=None):
          outcome=("http_success_unvalidated" if response is not None and response.is_success else "http_or_network_error"),
          error_type=safe_name(error_type) if error_type else None, duration_ms=round(elapsed_ms, 2),
          **usage, tariff_cost_usd=cost["usd"], cost_reason=cost["reason"], tariff=cost.get("tariff"))
+    _account_user(response, usage, cost)
+
+
+# (пользователь, день UTC, origin) → [вызовов, успешных, input, output,
+# reasoning, расчётная стоимость по тарифу USD]. Под _lock.
+_user_totals: dict = {}
+
+
+def _account_user(response, usage, cost):
+    current = _action.get()
+    if current is None or not current.user_id:
+        return
+    key = (current.user_id, datetime.now(timezone.utc).date().isoformat(), current.origin)
+    ok = response is not None and response.is_success
+    with _lock:
+        row = _user_totals.setdefault(key, [0, 0, 0, 0, 0, 0.0])
+        row[0] += 1
+        row[1] += 1 if ok else 0
+        row[2] += usage.get("input_tokens") or 0
+        row[3] += usage.get("output_tokens") or 0
+        row[4] += usage.get("reasoning_tokens") or 0
+        row[5] += cost.get("usd") or 0.0
+
+
+def drain_user_usage():
+    """Забрать накопленный расход по пользователям (и обнулить). Строки:
+    (telegram_id, day, origin, api_calls, ok_calls, input, output, reasoning, cost_usd)."""
+    global _user_totals
+    with _lock:
+        totals, _user_totals = _user_totals, {}
+    return [(*key, *values) for key, values in totals.items()]
+
+
+def restore_user_usage(rows):
+    """Вернуть строки, которые не удалось записать в БД (сложением)."""
+    with _lock:
+        for user, day, origin, *values in rows:
+            row = _user_totals.setdefault((user, day, origin), [0, 0, 0, 0, 0, 0.0])
+            for i, v in enumerate(values):
+                row[i] += v
 
 
 def validation(outcome):
