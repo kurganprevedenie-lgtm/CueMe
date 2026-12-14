@@ -68,6 +68,7 @@ not supported"), gemini-3.5-flash-lite падает именно на thinkingBu
 """
 
 import base64
+import collections
 import hashlib
 import llm_usage
 import logging
@@ -83,6 +84,7 @@ import httpx
 
 from config import (
     ADAPTIVE_REPLY_PROMPT,
+    BACKGROUND_LLM_CALLS_PER_HOUR,
     GEMINI_API_KEYS,
     GEMINI_PROXY,
     GROQ_API_KEYS,
@@ -594,6 +596,25 @@ def _stop_on_429(exc: BaseException) -> bool:
     flash-lite в фоне отвечал стабильно. Теперь не больше одного 429 на
     провайдера. Пропуск троек на паузе (без запроса) каскад не обрывает."""
     return getattr(exc, "status", None) == 429 and llm_usage.current_origin() == "background"
+
+
+# Скользящее окно фоновых логических вызовов _ask (см.
+# BACKGROUND_LLM_CALLS_PER_HOUR в config.py). In-memory, с рестарта.
+_background_calls: "collections.deque[float]" = collections.deque()
+
+
+def _take_background_budget() -> bool:
+    """True — фоновому вызову можно идти к провайдерам; False — часовой
+    бюджет фона исчерпан, вызов не делаем."""
+    if BACKGROUND_LLM_CALLS_PER_HOUR <= 0:
+        return True
+    now = _cooldown_clock()
+    while _background_calls and _background_calls[0] <= now - 3600:
+        _background_calls.popleft()
+    if len(_background_calls) >= BACKGROUND_LLM_CALLS_PER_HOUR:
+        return False
+    _background_calls.append(now)
+    return True
 
 
 def get_cooldown_snapshot() -> dict[tuple[str, str], int]:
@@ -1485,6 +1506,10 @@ async def _ask(
     _llm_fast.set(fast)
     _llm_attempt.set([0])
     _llm_served_model.set(None)
+    if llm_usage.current_origin() == "background" and not _take_background_budget():
+        # Пользователям — приоритет: фон сверх часового бюджета не трогает
+        # провайдеров вовсе, _maybe_rebuild отложит пересборку.
+        raise RateLimitError("Часовой бюджет фоновых вызовов LLM исчерпан")
     last_exc: Exception = RuntimeError("Нет доступных LLM-провайдеров")
     chain = _ordered_providers()
     # Было: для всех задач только общий каскад. Он сохранён как fallback.

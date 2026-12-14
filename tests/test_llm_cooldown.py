@@ -22,6 +22,7 @@ def clock(monkeypatch):
     monkeypatch.setattr(llm, "_llm_strikes", {})
     monkeypatch.setattr(llm, "_groq_model_stats", {})
     monkeypatch.setattr(llm, "_forced", None)
+    monkeypatch.setattr(llm, "_background_calls", __import__("collections").deque())
     monkeypatch.setattr(llm, "GROQ_PAID_PRIORITY_ENABLED", False)
     return state
 
@@ -346,3 +347,28 @@ def test_maybe_rebuild_defers_after_single_429(http, monkeypatch):
     asyncio.run(cards._maybe_rebuild("42", 7))
     assert len(http["calls"]) == 3  # Groq, Gemini, OpenRouter — по одному
     assert app_state._rebuild_premium_cooldown_until > 0
+
+
+# ── Часовой бюджет фоновых вызовов ────────────────────────────────────────────
+
+def test_background_hourly_budget(http, clock, monkeypatch):
+    _all_providers(monkeypatch)
+    monkeypatch.setattr(llm, "BACKGROUND_LLM_CALLS_PER_HOUR", 2)
+    monkeypatch.setattr(llm, "_background_calls", __import__("collections").deque())
+    assert _background_ask() == OK_TEXT
+    assert _background_ask() == OK_TEXT
+    http["calls"].clear()
+    with pytest.raises(llm.RateLimitError):
+        _background_ask()
+    assert http["calls"] == []  # сверх бюджета — ни одного запроса
+    # Пользователей бюджет не касается.
+    assert _run(llm._ask("p", 100, tag="interaction_card")) == OK_TEXT
+    clock["now"] += 3601
+    assert _background_ask() == OK_TEXT
+
+
+def test_background_budget_zero_means_unlimited(http, monkeypatch):
+    _all_providers(monkeypatch)
+    monkeypatch.setattr(llm, "BACKGROUND_LLM_CALLS_PER_HOUR", 0)
+    for _ in range(5):
+        assert _background_ask() == OK_TEXT

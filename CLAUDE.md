@@ -174,7 +174,9 @@ LLM вызывается лениво — только при запросе п�
   429 у всех → `RateLimitError` → пересборки на паузе 30 мин. Было ~48
   HTTP-вызовов на пересборку; с 11 по 14.12 первый 429 обрывал весь каскад и
   ~четверть фоновых вызовов падала, хотя Gemini flash-lite отвечал. Тесты:
-  `tests/test_llm_cooldown.py`.
+  `tests/test_llm_cooldown.py`. Плюс часовой бюджет фона
+  `BACKGROUND_LLM_CALLS_PER_HOUR` (60): сверх него фоновый `_ask` сразу
+  `RateLimitError` без запросов — после 14.12 фон разгонялся до ~700 вызовов/ч.
   **Flood control Telegram** (инцидент 2026-12-14, пачки пересланных
   сообщений): в режиме диалога (`ReplyHelp`/`LiveDialogue.waiting_for_incoming`)
   входящие идут через `reply._serialize_incoming` — первое сразу, всё, что
