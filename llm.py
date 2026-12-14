@@ -584,11 +584,15 @@ def _note_http_error(provider: str, model: str | None, key: str, resp: "httpx.Re
 
 def _stop_on_429(exc: BaseException) -> bool:
     """Фоновая работа (origin=background — авто-пересборка карточек
-    _maybe_rebuild) на первом же HTTP 429 бросает весь каскад: RateLimitError
-    наружу, _maybe_rebuild откладывает пересборку на 30 мин. Было: фон шёл
-    по всем ключам/моделям/провайдерам — в журнале 08–10.12 это ~77k из ~81k
-    вызовов в сутки, успешных ~5k, ~48 HTTP-вызовов на одну пересборку.
-    Пропуск троек на паузе (без запроса) каскад не обрывает."""
+    _maybe_rebuild) на первом же HTTP 429 бросает ТЕКУЩЕГО провайдера (не
+    перебирает его ключи/модели) и переходит к следующему; 429 у всех —
+    RateLimitError наружу, _maybe_rebuild откладывает пересборку на 30 мин.
+    Было до 2026-12-11: фон шёл по всем ключам/моделям/провайдерам — в
+    журнале 08–10.12 это ~77k из ~81k вызовов в сутки, ~48 HTTP-вызовов на
+    одну пересборку. 2026-12-11–14: первый 429 обрывал весь каскад — 66 из
+    ~290 фоновых вызовов за 14.12 падали на одном 429 Groq, хотя Gemini
+    flash-lite в фоне отвечал стабильно. Теперь не больше одного 429 на
+    провайдера. Пропуск троек на паузе (без запроса) каскад не обрывает."""
     return getattr(exc, "status", None) == 429 and llm_usage.current_origin() == "background"
 
 
@@ -1516,9 +1520,11 @@ async def _ask(
         except RateLimitError as e:
             elapsed = (time.monotonic() - t0) * 1000
             _record_stat(provider.name, "rate_limit", elapsed)
-            if _stop_on_429(e):
-                log.warning("LLM [%s]: 429 в фоне за %.0f мс — каскад прерван", provider.name, elapsed)
-                raise
+            # Было (2026-12-11–14): в фоне первый 429 обрывал весь каскад:
+            #   if _stop_on_429(e):
+            #       raise
+            # Теперь фон, как и пользователь, идёт к следующему провайдеру;
+            # внутри провайдера он по-прежнему останавливается на первом 429.
             log.warning("LLM [%s]: лимит (429) за %.0f мс — переключаюсь дальше", provider.name, elapsed)
             last_exc = e
         except (ProviderError, httpx.TimeoutException, httpx.NetworkError) as e:

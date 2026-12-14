@@ -1060,15 +1060,26 @@ def get_or_create_contact(
         if row:
             return row["id"]
         alias = str(uuid.uuid4())
+        # Было: простой INSERT. Два бизнес-сообщения от нового собеседника
+        # почти одновременно (потоки asyncio.to_thread) оба не находили
+        # контакт, второй INSERT падал на UNIQUE(user_telegram_id,
+        # original_from_id) — и его сообщение не сохранялось (32 за 14.12).
+        # Теперь проигравший гонку берёт уже созданную строку.
         cur = conn.execute(
             """
             INSERT INTO contacts
                 (user_telegram_id, contact_alias, original_from_id, display_name)
             VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_telegram_id, original_from_id) DO NOTHING
             """,
             (user_telegram_id, alias, original_from_id, display_name),
         )
-        return cur.lastrowid
+        if cur.rowcount:
+            return cur.lastrowid
+        return conn.execute(
+            "SELECT id FROM contacts WHERE user_telegram_id = ? AND original_from_id = ?",
+            (user_telegram_id, original_from_id),
+        ).fetchone()["id"]
 
 
 def list_contacts(user_telegram_id: str) -> list[sqlite3.Row]:

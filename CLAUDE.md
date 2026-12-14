@@ -169,9 +169,20 @@ LLM вызывается лениво — только при запросе п�
   паузы. Тройка на паузе пропускается без запроса; все на паузе —
   RateLimitError сразу. После паузы — одна проба (half-open). In-memory,
   сбрасывается рестартом. Фон (origin=background, авто-пересборка
-  `_maybe_rebuild`) на первом же HTTP 429 бросает весь каскад
-  (`llm._stop_on_429`) → `RateLimitError` → пересборки на паузе 30 мин;
-  было ~48 HTTP-вызовов на пересборку. Тесты: `tests/test_llm_cooldown.py`.
+  `_maybe_rebuild`) на первом же HTTP 429 бросает текущего провайдера
+  (`llm._stop_on_429`, не перебирает его ключи/модели) и идёт к следующему;
+  429 у всех → `RateLimitError` → пересборки на паузе 30 мин. Было ~48
+  HTTP-вызовов на пересборку; с 11 по 14.12 первый 429 обрывал весь каскад и
+  ~четверть фоновых вызовов падала, хотя Gemini flash-lite отвечал. Тесты:
+  `tests/test_llm_cooldown.py`.
+  **Flood control Telegram** (инцидент 2026-12-14, пачки пересланных
+  сообщений): в режиме диалога (`ReplyHelp`/`LiveDialogue.waiting_for_incoming`)
+  входящие идут через `reply._serialize_incoming` — первое сразу, всё, что
+  пришло во время генерации, склеивается в один следующий запрос; на сессии
+  бота `tg_flood.FloodRetry` повторяет запрос после 429 Telegram с
+  retry_after ≤ 10 с (до 2 раз); `on_unhandled_error` не пишет пользователю
+  на flood control/блокировку и молча пропускает «message is not modified».
+  Тесты: `tests/test_flood_and_errors.py`.
   Vision (скриншоты) — отдельно, Groq/Gemini (см. `VISION_MODEL` в config.py)
 - HTTP: **httpx** с `trust_env=False` (обход SOCKS-прокси)
 - Хранилище: **SQLite** (bot.db)

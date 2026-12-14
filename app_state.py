@@ -25,7 +25,7 @@ from pathlib import Path
 from aiohttp import web
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -332,7 +332,17 @@ async def on_unhandled_error(event: ErrorEvent) -> bool:
     (например, недоступный LLM при генерации карточек) тихо убивал кнопку:
     спиннер гас, а пользователь не понимал, что произошло. Теперь — понятное
     сообщение вместо молчания."""
-    logging.exception("unhandled update error: %s", event.exception)
+    exc = event.exception
+    if isinstance(exc, TelegramBadRequest) and "message is not modified" in str(exc).lower():
+        # Повторное нажатие той же кнопки — экран уже такой. Не ошибка.
+        logging.info("unhandled update: message is not modified — пропускаю")
+        return True
+    logging.exception("unhandled update error: %s", exc)
+    if isinstance(exc, (TelegramRetryAfter, TelegramForbiddenError)):
+        # Telegram сам не даёт писать в этот чат (flood control / бот
+        # заблокирован). Было: пытались уведомить — второй отказ и вторая
+        # трассировка («error handler: не удалось уведомить», 138 за 14.12).
+        return True
     text = ("Лимит запросов исчерпан — попробуй через пару минут."
             if isinstance(event.exception, RateLimitError)
             else "Что-то пошло не так — попробуй ещё раз.")

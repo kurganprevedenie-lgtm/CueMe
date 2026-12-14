@@ -976,6 +976,53 @@ async def _process_reply_incoming(
     await _run_variants_generation(message, ctx, user_id, bot, action_id, state)
 
 
+# Очередь входящих в режиме диалога (после первого ответа). Инцидент
+# 2026-12-14: пользователь пересылал сообщения пачками, и каждое запускало
+# свою генерацию — N кадров прогресса, N вызовов LLM, N списаний попыток —
+# пока бот не упёрся в flood control Telegram (40 «Ответов с CueMe» без
+# результата за день). Было: каждое сообщение сразу шло в
+# _process_reply_incoming / _process_live_incoming. Теперь первое сообщение
+# обрабатывается сразу (без задержки, в отличие от дебаунса на шаге выбора
+# контакта), а всё, что пришло, пока идёт генерация, копится и уходит
+# одним следующим запросом, склеенным как на первом шаге.
+_incoming_busy: set[int] = set()
+_incoming_queue: dict[int, list[tuple[str | None, str]]] = {}
+
+
+def _combine_queued(batch: list[tuple[str | None, str]]) -> str:
+    if len(batch) == 1:
+        return batch[0][1]
+    return _combine_unified_input(batch)
+
+
+async def _serialize_incoming(
+    message: Message, state: FSMContext, incoming: str, process,
+) -> None:
+    """process(text) — обработка одного (возможно склеенного) входящего.
+    Пока она идёт для этого юзера, новые сообщения только встают в очередь."""
+    user_id = message.from_user.id
+    entry = (_forward_author_label(message), incoming)
+    if user_id in _incoming_busy:
+        _incoming_queue.setdefault(user_id, []).append(entry)
+        return
+    _incoming_busy.add(user_id)
+    try:
+        expected_state = await state.get_state()
+        text = incoming
+        while True:
+            await process(text)
+            batch = _incoming_queue.pop(user_id, None)
+            if not batch:
+                return
+            # Юзер мог выйти из режима (кнопка меню) — тогда очередь не нужна.
+            if await state.get_state() != expected_state:
+                return
+            text = _combine_queued(batch)
+    finally:
+        _incoming_busy.discard(user_id)
+        _incoming_queue.pop(user_id, None)
+
+
 @dp.message(ReplyHelp.waiting_for_incoming, _not_command)
 async def handle_incoming(message: Message, state: FSMContext, bot: Bot) -> None:
     txt, _ = await _message_text(bot, message)
@@ -983,7 +1030,11 @@ async def handle_incoming(message: Message, state: FSMContext, bot: Bot) -> None
     if not incoming:
         await message.answer("Пришли сообщение собеседника текстом или голосовым.")
         return
-    await _process_reply_incoming(message, state, bot, incoming, message.from_user.id)
+    user_id = message.from_user.id
+    await _serialize_incoming(
+        message, state, incoming,
+        lambda text: _process_reply_incoming(message, state, bot, text, user_id),
+    )
 
 
 @dp.message(Command("reply"))
@@ -1244,7 +1295,11 @@ async def handle_live_incoming(message: Message, state: FSMContext, bot: Bot) ->
         contact_gen, _ = _contact_words(get_gender(str(message.from_user.id)))
         await message.answer(f"Пришли сообщение {contact_gen} текстом или голосовым.")
         return
-    await _process_live_incoming(message, state, bot, incoming, message.from_user.id)
+    user_id = message.from_user.id
+    await _serialize_incoming(
+        message, state, incoming,
+        lambda text: _process_live_incoming(message, state, bot, text, user_id),
+    )
 
 
 async def _run_live_coach_step(

@@ -271,22 +271,32 @@ def _background_ask():
     return asyncio.run(run())
 
 
-def test_background_stops_at_first_429(http, monkeypatch):
+def test_background_one_429_per_provider_then_next_provider(http, monkeypatch):
+    """Фон: первый 429 бросает провайдера (второй ключ Groq не трогаем), но
+    ответ всё равно берётся у следующего провайдера."""
     _all_providers(monkeypatch)
     http["limited"] = {("Groq", G120)}
+    assert _background_ask() == OK_TEXT
+    assert http["calls"] == [("Groq", G120, "gk1"), ("Gemini", "gm-a", "ek1")]
+
+
+def test_background_all_providers_429(http, monkeypatch):
+    _all_providers(monkeypatch)
+    http["limited"] = {("Groq", G120), ("Gemini", "gm-a"), ("Gemini", "gm-b"),
+                       ("OpenRouter", "openrouter/free")}
     with pytest.raises(llm.RateLimitError):
         _background_ask()
-    assert http["calls"] == [("Groq", G120, "gk1")]
+    assert http["calls"] == [("Groq", G120, "gk1"), ("Gemini", "gm-a", "ek1"),
+                             ("OpenRouter", "openrouter/free", "ork")]
 
 
-def test_background_skips_paused_pairs_but_stops_at_next_real_429(http, monkeypatch):
+def test_background_skips_paused_pairs_and_moves_on_after_429(http, monkeypatch):
     _all_providers(monkeypatch)
     http["limited"] = {("Groq", G120), ("Gemini", "gm-a")}
     for key in ("gk1", "gk2"):  # Groq уже на паузе — без запросов
         llm._note_http_error("Groq", G120, key, _resp(429))
-    with pytest.raises(llm.RateLimitError):
-        _background_ask()
-    assert http["calls"] == [("Gemini", "gm-a", "ek1")]
+    assert _background_ask() == OK_TEXT
+    assert http["calls"] == [("Gemini", "gm-a", "ek1"), ("OpenRouter", "openrouter/free", "ork")]
 
 
 def test_background_falls_through_non_429_errors(http, monkeypatch):
@@ -308,8 +318,8 @@ def test_user_call_still_walks_the_cascade_on_429(http, monkeypatch):
 
 
 def test_maybe_rebuild_defers_after_single_429(http, monkeypatch):
-    """Авто-пересборка: один HTTP 429 → RateLimitError → пауза пересборок 30 мин
-    (было: ~48 HTTP-вызовов на одну пересборку)."""
+    """Авто-пересборка: по одному HTTP 429 на провайдера → RateLimitError →
+    пауза пересборок 30 мин (было: ~48 HTTP-вызовов на одну пересборку)."""
     import main  # noqa: F401 — порядок регистрации обработчиков
     import app_state
     from handlers import cards
@@ -334,5 +344,5 @@ def test_maybe_rebuild_defers_after_single_429(http, monkeypatch):
     monkeypatch.setattr(cards, "_rebuild_contact", rebuild)
 
     asyncio.run(cards._maybe_rebuild("42", 7))
-    assert len(http["calls"]) == 1
+    assert len(http["calls"]) == 3  # Groq, Gemini, OpenRouter — по одному
     assert app_state._rebuild_premium_cooldown_until > 0
