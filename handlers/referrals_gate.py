@@ -35,8 +35,14 @@ from config import (
     REFERRAL_REPLY_BONUS,
     REFERRAL_ANALYSIS_BONUS,
     REFERRAL_DATE_BONUS,
+    REFERRAL_PAID_REWARD_DAYS,
 )
 from storage import (
+    claim_referral_paid_reward,
+    record_event,
+    get_latest_star_payment,
+    record_gift_premium,
+    set_stars_premium_until,
     get_latest_business_connection,
     get_analysis_trial_count,
     get_date_trial_count,
@@ -125,6 +131,52 @@ async def _credit_referral_if_pending(bot: Bot, referred_id: str) -> None:
     except Exception:
         logging.warning("referral notify failed: referrer=%s", referrer_id)
     await handlers.business._offer_pending_reveals(bot, referrer_id)
+
+
+async def _reward_referrer_for_payment(bot: Bot, payer_id: str) -> None:
+    """Неделя Premium (REFERRAL_PAID_REWARD_DAYS) пригласившему, когда
+    приглашённый друг ВПЕРВЫЕ оплатил подписку (Stars или Tribute).
+    Зовётся из обработчиков оплаты только на новом платеже. Одна награда на
+    друга: claim_referral_paid_reward атомарно ставит paid_reward_at, так что
+    продления, повторные оплаты и дубли вебхука ничего не начисляют.
+
+    Дни прибавляются к окну stars_premium_until (его первым проверяет
+    _is_premium) от max(сейчас, текущий срок). Строка подарка в star_payments
+    пишется, чтобы статус показал «Подарочный Premium», — кроме случая, когда
+    у пригласившего идёт Stars-подписка с автопродлением: тогда её статус не
+    подменяем, просто удлиняем окно."""
+    if REFERRAL_PAID_REWARD_DAYS <= 0:
+        return
+    try:
+        referrer_id = claim_referral_paid_reward(payer_id)
+        if not referrer_id:
+            return
+        now = datetime.now(timezone.utc)
+        current = get_stars_premium_until(referrer_id)
+        base = current if current and current > now else now
+        until = base + timedelta(days=REFERRAL_PAID_REWARD_DAYS)
+        latest = get_latest_star_payment(referrer_id)
+        on_stars_subscription = bool(
+            current and current > now and latest and latest["is_subscription"]
+        )
+        if not on_stars_subscription:
+            record_gift_premium(referrer_id, until)
+        set_stars_premium_until(referrer_id, until)
+        record_event(referrer_id, "referral_paid_reward", f"friend_paid:{REFERRAL_PAID_REWARD_DAYS}d")
+    except Exception:
+        logging.exception("referral paid reward failed: payer=%s", payer_id)
+        return
+    try:
+        await bot.send_message(
+            int(referrer_id),
+            f"{icon('gift')} Твой друг оформил Premium — дарим тебе "
+            f"{REFERRAL_PAID_REWARD_DAYS} дней Premium! "
+            f"Действует до {handlers.premium_screen._format_until(until)}.\n\n"
+            "Зови ещё друзей — за каждого, кто оформит подписку, ещё неделя: /invite",
+            parse_mode="HTML",
+        )
+    except Exception:
+        logging.warning("referral paid reward notify failed: referrer=%s", referrer_id)
 
 
 # _has_referral_premium/_has_promo_channel_premium — раньше участвовали в

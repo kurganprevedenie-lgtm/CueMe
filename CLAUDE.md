@@ -576,3 +576,14 @@ https://github.com/kurganprevedenie-lgtm/CueMe
    (`handlers/redeem_menu.py`, состояние `ReferralRedeem.waiting_for_code`) без
    фильтра «не команда» зарегистрирован раньше `/start`, `/menu`, кнопок
    меню — в этом состоянии они воспринимаются как код.
+
+## Награда за оплату друга (2026-12-14)
+- Когда приглашённый (таблица `referrals`) ВПЕРВЫЕ оплачивает Premium (Stars
+  `process_stars_successful_payment` или Tribute-вебхук, только новый платёж),
+  `handlers.referrals_gate._reward_referrer_for_payment` даёт пригласившему
+  `REFERRAL_PAID_REWARD_DAYS` (7) дней к `stars_premium_until` и пишет ему.
+- Одна награда на друга: `storage.claim_referral_paid_reward` атомарно ставит
+  `referrals.paid_reward_at`. Продления и дубли ничего не начисляют.
+- Строка `star_payments(tier='gift')` пишется для статуса «Подарочный Premium»,
+  кроме активной Stars-подписки пригласившего (её статус не подменяем).
+- Текст /invite и /help упоминает награду. Тесты: `tests/test_referral_paid_reward.py`.

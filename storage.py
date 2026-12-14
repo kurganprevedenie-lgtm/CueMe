@@ -579,6 +579,9 @@ def init_db() -> None:
         _add_column_if_missing(conn, "users", "last_action", "TEXT")
         _add_column_if_missing(conn, "users", "last_action_at", "TEXT")
         _add_column_if_missing(conn, "users", "telegram_username", "TEXT")
+        # Награда пригласившему за ПЕРВУЮ оплату друга (неделя Premium) —
+        # момент выдачи; NULL = ещё не выдавали. Одна награда на друга.
+        _add_column_if_missing(conn, "referrals", "paid_reward_at", "TEXT")
 
         # Индексы под горячие выборки (пересборка карточек, чтение истории)
         _create_index_if_missing(
@@ -2215,6 +2218,38 @@ def llm_usage_totals(since_day: str) -> dict:
             (since_day,),
         ).fetchone()
     return dict(users=row[0], api_calls=row[1], total_tokens=row[2])
+
+
+def claim_referral_paid_reward(referred_telegram_id: str) -> str | None:
+    """Атомарно «забирает» награду за первую оплату друга: ставит
+    paid_reward_at и возвращает referrer_id, если друг пришёл по ссылке/коду
+    и награду за него ещё не выдавали; иначе None. Повторные оплаты и
+    продления того же друга вернут None."""
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE referrals SET paid_reward_at = ? "
+            "WHERE referred_telegram_id = ? AND paid_reward_at IS NULL "
+            "AND referrer_telegram_id != referred_telegram_id",
+            (_now(), referred_telegram_id),
+        )
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT referrer_telegram_id FROM referrals WHERE referred_telegram_id = ?",
+            (referred_telegram_id,),
+        ).fetchone()
+    return row["referrer_telegram_id"] if row else None
+
+
+def count_paid_referrals(telegram_id: str) -> int:
+    """Сколько приглашённых друзей оформили Premium (награда выдана)."""
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM referrals "
+            "WHERE referrer_telegram_id = ? AND paid_reward_at IS NOT NULL",
+            (telegram_id,),
+        ).fetchone()
+    return row["cnt"] if row else 0
 
 
 def count_successful_referrals(telegram_id: str) -> int:

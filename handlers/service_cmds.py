@@ -21,6 +21,7 @@ from config import (
     REFERRAL_REPLY_BONUS,
     REFERRAL_ANALYSIS_BONUS,
     REFERRAL_DATE_BONUS,
+    REFERRAL_PAID_REWARD_DAYS,
 )
 from llm import RateLimitError, build_overall_style
 from storage import (
@@ -165,7 +166,8 @@ async def _show_help(message: Message, edit: bool = False) -> None:
         f"<b>{icon('premium')} Подписка</b> (кнопка в меню) — статус подписки + "
         f"{icon('gift')} Пригласить друга (/invite) — получить свой код, за друга по коду дадим "
         f"+{REFERRAL_REPLY_BONUS} «Ответить за меня», +{REFERRAL_ANALYSIS_BONUS} "
-        f"«Анализ собеседника», +{REFERRAL_DATE_BONUS} «Идеальное свидание»\n\n"
+        f"«Анализ собеседника», +{REFERRAL_DATE_BONUS} «Идеальное свидание», а когда друг "
+        f"оформит Premium — тебе {REFERRAL_PAID_REWARD_DAYS} дней Premium\n\n"
         f"<b>{icon('settings')} Аккаунт</b>\n"
         "/me — моя карточка стиля общения\n"
         "/contacts — список загруженных чатов\n"

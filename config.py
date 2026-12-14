@@ -329,6 +329,9 @@ PROMO_CHANNEL_DATE_BONUS = int(os.getenv("PROMO_CHANNEL_DATE_BONUS", "3"))
 REFERRAL_REPLY_BONUS = int(os.getenv("REFERRAL_REPLY_BONUS", "15"))
 REFERRAL_ANALYSIS_BONUS = int(os.getenv("REFERRAL_ANALYSIS_BONUS", "3"))
 REFERRAL_DATE_BONUS = int(os.getenv("REFERRAL_DATE_BONUS", "3"))
+# Пригласившему — дни Premium, когда приглашённый друг ВПЕРВЫЕ оплатит
+# подписку (Stars или Tribute). Одна награда на друга, продления не считаются.
+REFERRAL_PAID_REWARD_DAYS = int(os.getenv("REFERRAL_PAID_REWARD_DAYS", "7"))
 
 # Кэш проверки членства в канале (сек) — не дёргать Telegram API на каждое сообщение.
 PREMIUM_CACHE_TTL = int(os.getenv("PREMIUM_CACHE_TTL", "300"))

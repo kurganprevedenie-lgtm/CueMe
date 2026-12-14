@@ -35,12 +35,14 @@ from config import (
     REFERRAL_REPLY_BONUS,
     REFERRAL_ANALYSIS_BONUS,
     REFERRAL_DATE_BONUS,
+    REFERRAL_PAID_REWARD_DAYS,
     STAR_PRICE_DAY,
     STAR_PRICE_WEEK,
     STAR_PRICE_MONTH,
     STARS_SUBSCRIPTION_PERIOD,
 )
 from storage import (
+    count_paid_referrals,
     count_successful_referrals,
     get_or_create_referral_code,
     get_stars_premium_until,
@@ -211,6 +213,7 @@ async def process_stars_successful_payment(message: Message, bot: Bot) -> None:
     extra = " Продлится автоматически, спишется ещё раз через 30 дней." if is_subscription else ""
     await message.answer(f"{icon('activation')} Готово! Premium активен до {until_label}.{extra}", parse_mode="HTML")
     await handlers.business._offer_pending_reveals(bot, telegram_id)
+    await handlers.referrals_gate._reward_referrer_for_payment(bot, telegram_id)
 
 
 # ── Tribute webhook (события оплаты приватного канала-пропуска) ─────────────
@@ -412,6 +415,7 @@ async def _handle_tribute_subscription_event(bot: Bot, event_name: str, payload:
     except Exception:
         logging.warning("tribute: не удалось отправить подтверждение оплаты %s", telegram_id)
     await handlers.business._offer_pending_reveals(bot, telegram_id)
+    await handlers.referrals_gate._reward_referrer_for_payment(bot, telegram_id)
 
     # Безусловно — независимо от того, был ли уже Premium через другой
     # источник (реферал/промо/Stars) до этой оплаты. Именно этот шаг раньше
@@ -488,15 +492,19 @@ async def _invite_text(bot: Bot, telegram_id: str) -> tuple[str, str]:
     «📋 Скопировать ссылку» (copy_text, см. invite_kb)."""
     code = get_or_create_referral_code(telegram_id)
     count = count_successful_referrals(telegram_id)
+    paid = count_paid_referrals(telegram_id)
     link = await _referral_link(bot, code)
 
     text = (
         f"{icon('gift')} Пригласи друга\n\n"
-        f"{icon('friends')} Приведено друзей: {count}\n\n"
+        f"{icon('friends')} Приведено друзей: {count}"
+        + (f", оформили Premium: {paid}" if paid else "") + "\n\n"
         f"Пригласи друга по ссылке — получи +{REFERRAL_REPLY_BONUS} «Ответить за "
         f"меня», +{REFERRAL_ANALYSIS_BONUS} «Анализ собеседника», "
         f"+{REFERRAL_DATE_BONUS} «Идеальное свидание» сразу, как только он запустит "
-        "бота. Без ограничений по количеству друзей:\n\n"
+        "бота.\n\n"
+        f"{icon('premium')} А когда друг оформит Premium — тебе {REFERRAL_PAID_REWARD_DAYS} дней "
+        "Premium в подарок. Без ограничений по количеству друзей:\n\n"
         f"{link}"
     )
     return text, link
