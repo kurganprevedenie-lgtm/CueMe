@@ -587,3 +587,15 @@ https://github.com/kurganprevedenie-lgtm/CueMe
 - Строка `star_payments(tier='gift')` пишется для статуса «Подарочный Premium»,
   кроме активной Stars-подписки пригласившего (её статус не подменяем).
 - Текст /invite и /help упоминает награду. Тесты: `tests/test_referral_paid_reward.py`.
+
+## Первый экран: «Первый ответ» до подключения (2026-12-14)
+- Новичок без контактов после /start видит `start_menu.FIRST_TRY_WELCOME`
+  («перешли сообщение»), состояние `cards.FirstTry.waiting`. Кнопки: пример
+  (`onb:example`, статичный `reply.FIRST_TRY_EXAMPLE_HTML`), подключение
+  (`onb:connect` — прежняя инструкция Автоматизации чатов).
+- `reply._run_first_try`: варианты тем же `suggest_reply_variants` + параллельно
+  `llm.read_subtext` («Что между строк», tag `subtext`). Первый раз бесплатно
+  (`users.demo_trial_used`, `first_try_available`/`mark_first_try_used`), дальше
+  обычная квота. События `gen_first_try`, `onb_example`, `onb_connect_click`.
+- Причина: в ноябре 47% новичков уходили, ничего не попробовав.
+  Тесты: `tests/test_first_try.py`.
