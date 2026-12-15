@@ -1997,6 +1997,23 @@ def set_premium_expiry_reminder_until(telegram_id: str, until: datetime) -> None
 
 # ── Stars-подписка (Telegram Stars, независимо от канала-пропуска Tribute) ────
 
+def first_try_available(telegram_id: str) -> bool:
+    """Бесплатный «первый ответ» нового пользователя ещё не потрачен
+    (users.demo_trial_used = 0). Даётся до подключения и до гейта канала."""
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT demo_trial_used FROM users WHERE telegram_id = ?", (telegram_id,)
+        ).fetchone()
+    return not (row and row["demo_trial_used"])
+
+
+def mark_first_try_used(telegram_id: str) -> None:
+    with _conn() as conn:
+        conn.execute(
+            "UPDATE users SET demo_trial_used = 1 WHERE telegram_id = ?", (telegram_id,)
+        )
+
+
 def set_stars_premium_until(telegram_id: str, until: datetime) -> None:
     """Ставит окно Stars-Premium до until (UTC datetime). Создаёт строку users,
     если её ещё нет."""

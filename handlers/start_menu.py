@@ -74,7 +74,7 @@ from handlers.profile import (
     contacts_kb,
     gender_kb,
 )
-from handlers.cards import Setup, _gen_interaction_card, _gen_style_card
+from handlers.cards import FirstTry, Setup, _gen_interaction_card, _gen_style_card
 from handlers.analysis import _show_deep_analysis, _show_ideal_date
 import handlers  # ссылки по модулю: имена ниже по исходному main.py / общее состояние
 
@@ -364,11 +364,45 @@ async def _send_start_menu(message: Message, telegram_id: str) -> None:
         await _send_main_menu(message)
         return
 
-    # Демо-тизер убран — сразу показываем инструкцию по подключению
-    # (раньше была за тапом «Использовать бота», см. комментарий у
-    # DEMO_TEASER_TEXT выше).
-    welcome_text = await _connect_steps_blockquote(message.bot)
-    await _send_business_connect_prompt(message, welcome_text, parse_mode="HTML")
+    # 2026-12-14: было — сразу инструкция подключения Автоматизации чатов.
+    # Из ноябрьских новичков 47% уходили, ничего не попробовав (717 из 813
+    # без пола — только /start). Теперь сначала «Первый ответ»: перешли
+    # сообщение → разбор и варианты (handlers/reply.py), подключение — после.
+    #   welcome_text = await _connect_steps_blockquote(message.bot)
+    #   await _send_business_connect_prompt(message, welcome_text, parse_mode="HTML")
+    await message.answer(FIRST_TRY_WELCOME, reply_markup=first_try_kb(), parse_mode="HTML")
+
+
+FIRST_TRY_WELCOME = (
+    "👋 Привет! Я <b>CueMe</b> — подскажу, что ответить, чтобы переписка "
+    "не затухла, а дошла до встречи.\n\n"
+    "<b>Перешли мне сообщение</b>, на которое не знаешь, что ответить "
+    "(или просто вставь текст) — через пару секунд покажу:\n"
+    "• что человек на самом деле имел в виду\n"
+    "• 3 готовых ответа — нажми на любой, и он скопируется\n\n"
+    "Первый ответ — бесплатно 🎁"
+)
+
+
+def first_try_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👀 Показать на примере", callback_data="onb:example")],
+        [InlineKeyboardButton(text="🔗 Подключить к чатам Telegram", callback_data="onb:connect")],
+        [InlineKeyboardButton(text="🆘 Поддержка", url="https://t.me/CueMeSupport")],
+    ])
+
+
+@dp.callback_query(F.data == "onb:connect")
+async def cb_onboarding_connect(call: CallbackQuery, bot: Bot) -> None:
+    """Инструкция подключения — теперь по кнопке (из приветствия и после
+    первого ответа), а не первым экраном."""
+    await call.answer()
+    try:
+        record_event(str(call.from_user.id), "onb_connect_click")
+    except Exception:
+        logging.exception("onb:connect: не удалось записать событие")
+    welcome_text = await _connect_steps_blockquote(bot)
+    await _send_business_connect_prompt(call.message, welcome_text, parse_mode="HTML")
 
 
 # @dp.callback_query(F.data == "onb:show_connect")
@@ -422,6 +456,8 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
                 await _credit_referral_if_pending(bot, telegram_id)
 
     await _send_start_menu(message, telegram_id)
+    if not list_contacts(telegram_id):
+        await state.set_state(FirstTry.waiting)
     username = message.from_user.username
     is_test_account = bool(username) and username.lower() in TEST_ACCOUNT_USERNAMES
     if is_new and ADMIN_GROUP_CHAT_ID and not is_test_account:

@@ -81,6 +81,11 @@ class LiveDialogue(StatesGroup):
     waiting_for_name     = State()
     waiting_for_incoming = State()
 
+class FirstTry(StatesGroup):
+    """Новичок без контактов: пересылает сообщение и сразу получает разбор
+    и варианты (handlers/reply.py, «Первый ответ»). Ставится в cmd_start."""
+    waiting = State()
+
 class UnifiedReply(StatesGroup):
     """«💬 Ответ с CueMe» — единая точка входа вместо БТН_REPLY/BTN_LIVE
     (BTN_SCREENSHOT была третьей — фото-вход в эту же точку убран вместе с

@@ -45,9 +45,12 @@ from llm import (
     analyze_reply_dynamics,
     live_coach_step,
     NEUTRAL_INTERACTION_PLACEHOLDER,
+    read_subtext,
     suggest_reply_variants,
 )
 from storage import (
+    first_try_available,
+    mark_first_try_used,
     get_all_dated_messages,
     get_contact_by_id,
     get_gender,
@@ -90,6 +93,7 @@ from handlers.profile import (
     paged_contacts_kb,
 )
 from handlers.cards import (
+    FirstTry,
     LiveDialogue,
     ReplyHelp,
     UnifiedReply,
@@ -1656,3 +1660,190 @@ async def cb_live_regen(call: CallbackQuery) -> None:
 #     else:
 #         await target.answer("Генерирую варианты...")
 #     await _run_variants_generation(target, ctx, user_id, bot, action_id, state)
+
+
+# ── «Первый ответ» для новичка (2026-12-14) ──────────────────────────────────
+# Новичок без контактов после /start (FirstTry.waiting, см. cmd_start)
+# пересылает сообщение — сразу «Что между строк» + 3 варианта, без имени
+# контакта и без подключения. Первый раз бесплатно (users.demo_trial_used),
+# дальше обычная квота (_quota_gate: гейт канала → триал → пейволл).
+# Под ответом — предложение подключить бота к чатам (onb:connect).
+
+FIRST_TRY_EXAMPLE_HTML = (
+    "👀 <b>Пример.</b> Тебе пишут:\n"
+    "<blockquote>ахах ну ты и пропал) я уж думала, ты меня забыл</blockquote>\n\n"
+    "💭 <b>Что между строк</b>\n"
+    "<blockquote>Она скучала и проверяет, интересна ли тебе. Ждёт не оправданий, "
+    "а тепла и инициативы.</blockquote>\n\n"
+    + _format_variants([
+        ("Игриво", "забыть тебя? пытался, не вышло 😏 рассказывай, что я пропустил"),
+        ("Тепло и честно", "не забыл, просто закрутился. и всё это время думал, что надо тебе написать — исправляюсь"),
+        ("С инициативой", "исправлюсь лучше вживую) как насчёт кофе в субботу?"),
+    ])
+    + "\n\n👇 <b>А теперь перешли своё сообщение</b> — разберу так же."
+)
+
+
+def first_try_result_kb(action_id: str | None = None) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    if action_id:
+        b.button(text="🔄 Другие варианты", callback_data=f"ftregen:{action_id}")
+    b.button(text="🔗 Подсказывать прямо в чатах", callback_data="onb:connect")
+    b.adjust(1)
+    return b.as_markup()
+
+
+_FIRST_TRY_FOOTER = (
+    "<blockquote>Нажми на вариант — он скопируется. Пришли следующее сообщение — "
+    "отвечу и на него.</blockquote>\n\n"
+    "💡 <b>Хочешь так в каждом чате?</b> Подключи меня к Telegram — буду "
+    "подсказывать прямо в переписке, без пересылки. Это минута."
+)
+
+
+def _first_try_text(subtext: str | None, variants: list[tuple[str, str]]) -> str:
+    head = (
+        f"💭 <b>Что между строк</b>\n<blockquote>{html.escape(subtext)}</blockquote>\n\n"
+        if subtext else ""
+    )
+    return f"{head}{_format_variants(variants)}\n\n{_FIRST_TRY_FOOTER}"
+
+
+@dp.callback_query(F.data == "onb:example")
+async def cb_first_try_example(call: CallbackQuery, state: FSMContext) -> None:
+    await call.answer()
+    await state.set_state(FirstTry.waiting)
+    try:
+        record_event(str(call.from_user.id), "onb_example")
+    except Exception:
+        logging.exception("onb:example: не удалось записать событие")
+    await call.message.answer(FIRST_TRY_EXAMPLE_HTML, parse_mode="HTML")
+
+
+_first_try_buffer: dict[int, list[tuple[str | None, str]]] = {}
+_first_try_timers: dict[int, asyncio.Task] = {}
+
+
+async def _flush_first_try(message: Message, state: FSMContext, bot: Bot) -> None:
+    user_id = message.from_user.id
+    try:
+        await asyncio.sleep(_UNIFIED_INPUT_DEBOUNCE_SECONDS)
+    except asyncio.CancelledError:
+        return
+    buffer = _first_try_buffer.pop(user_id, None)
+    _first_try_timers.pop(user_id, None)
+    if not buffer or await state.get_state() != FirstTry.waiting.state:
+        return
+    try:
+        await _run_first_try(message, bot, _combine_unified_input(buffer), user_id)
+    except Exception:
+        logging.exception("first-try: сбой генерации")
+        await message.answer("Не получилось обработать — пришли сообщение ещё раз.")
+
+
+@dp.message(FirstTry.waiting, _not_command)
+async def handle_first_try(message: Message, state: FSMContext, bot: Bot) -> None:
+    txt, _ = await _message_text(bot, message)
+    incoming = (txt or "").strip()
+    if not incoming:
+        await message.answer("Перешли сообщение или вставь его текст — скриншоты пока не читаю.")
+        return
+    user_id = message.from_user.id
+    _first_try_buffer.setdefault(user_id, []).append((_forward_author_label(message), incoming))
+    prev = _first_try_timers.get(user_id)
+    if prev and not prev.done():
+        prev.cancel()
+    _first_try_timers[user_id] = asyncio.create_task(_flush_first_try(message, state, bot))
+
+
+async def _first_try_generate(
+    incoming: str, gender: str | None, previous: list[tuple[str, str]] | None = None,
+) -> tuple[str | None, list[tuple[str, str]]]:
+    """Варианты (тот же выверенный промпт, что у «Ответа с CueMe») и
+    «что между строк» — параллельно, чтобы не добавлять задержку. Сбой
+    подтекста не мешает показать варианты."""
+    variants_task = suggest_reply_variants(
+        incoming, _LIVE_NEUTRAL_STYLE_PLACEHOLDER, NEUTRAL_INTERACTION_PLACEHOLDER,
+        previous_variants=previous, user_gender=gender,
+    )
+    if previous:
+        return None, await variants_task
+    variants, subtext = await asyncio.gather(
+        variants_task, read_subtext(incoming, gender), return_exceptions=True,
+    )
+    if isinstance(variants, BaseException):
+        raise variants
+    if isinstance(subtext, BaseException):
+        logging.warning("first-try: подтекст не получен: %s", type(subtext).__name__)
+        subtext = None
+    return subtext, variants
+
+
+async def _run_first_try(message: Message, bot: Bot, incoming: str, user_id: int) -> None:
+    telegram_id = str(user_id)
+    free = await asyncio.to_thread(first_try_available, telegram_id)
+    if not free and not await _quota_gate(bot, message, telegram_id):
+        return
+    gender = get_gender(telegram_id)
+    progress_msg = await message.answer(_PROGRESS_FRAMES[0])
+    _t_started, _llm_box = time.monotonic(), []
+    try:
+        subtext, variants = await with_progress_animation(
+            bot, progress_msg.chat.id, progress_msg.message_id,
+            _timed_llm(_first_try_generate(incoming, gender), _llm_box),
+            cycle_seconds=_REPLY_PROGRESS_CYCLE_SECONDS,
+        )
+    except RateLimitError:
+        await progress_msg.edit_text("Сейчас много запросов — пришли сообщение ещё раз через минуту.")
+        _note_outcome("rate_limit")
+        return
+    except Exception:
+        logging.exception("first-try: ошибка генерации")
+        await progress_msg.edit_text("Не получилось подобрать ответ — пришли сообщение ещё раз.")
+        _note_outcome("llm_error")
+        return
+    if free:
+        await asyncio.to_thread(mark_first_try_used, telegram_id)
+    else:
+        await _charge_trial_if_needed(bot, telegram_id)
+    try:
+        record_event(telegram_id, "gen_first_try", "free" if free else "paid")
+    except Exception:
+        logging.exception("telemetry: gen_first_try")
+    action_id = _new_action(user_id, {"kind": "first_try", "text": incoming, "variants": variants, "subtext": subtext})
+    await _edit_or_answer_long(
+        progress_msg, _first_try_text(subtext, variants),
+        reply_markup=first_try_result_kb(action_id), parse_mode="HTML",
+    )
+    _log_reply_timing("first_try", _t_started, _llm_box)
+    _note_outcome("ok")
+
+
+@dp.callback_query(F.data.startswith("ftregen:"))
+async def cb_first_try_regen(call: CallbackQuery) -> None:
+    user_id = call.from_user.id
+    ctx = _get_action(user_id, call.data.split(":", 1)[1])
+    if not ctx or ctx.get("kind") != "first_try":
+        await call.answer("Это сообщение устарело — пришли его ещё раз.", show_alert=True)
+        return
+    telegram_id = str(user_id)
+    if not await _quota_gate(call.bot, call.message, telegram_id):
+        await call.answer()
+        return
+    await call.answer("Подбираю другие варианты…")
+    try:
+        _, variants = await _first_try_generate(ctx["text"], get_gender(telegram_id), ctx["variants"])
+    except Exception:
+        logging.exception("first-try: ошибка регена")
+        await call.message.answer("Не удалось подобрать другие варианты. Попробуй ещё раз.")
+        return
+    await _charge_trial_if_needed(call.bot, telegram_id)
+    try:
+        record_event(telegram_id, "gen_first_try_regen", "")
+    except Exception:
+        logging.exception("telemetry: gen_first_try_regen")
+    ctx["variants"] = variants
+    await _edit_or_answer_long(
+        call.message, _first_try_text(ctx.get("subtext"), variants),
+        reply_markup=first_try_result_kb(call.data.split(":", 1)[1]), parse_mode="HTML",
+    )
