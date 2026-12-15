@@ -1669,18 +1669,25 @@ async def cb_live_regen(call: CallbackQuery) -> None:
 # дальше обычная квота (_quota_gate: гейт канала → триал → пейволл).
 # Под ответом — предложение подключить бота к чатам (onb:connect).
 
+def _format_variants_compact(variants: list[tuple[str, str]]) -> str:
+    """Короче _format_variants: «А · Игриво» и текст для копирования."""
+    return "\n".join(
+        f"<b>{_VARIANT_LETTERS[i] if i < len(_VARIANT_LETTERS) else i + 1} · {html.escape(name)}</b>\n"
+        f"<code>{html.escape(text)}</code>"
+        for i, (name, text) in enumerate(variants)
+    )
+
+
 FIRST_TRY_EXAMPLE_HTML = (
     "👀 <b>Пример.</b> Тебе пишут:\n"
-    "<blockquote>ахах ну ты и пропал) я уж думала, ты меня забыл</blockquote>\n\n"
-    "💭 <b>Что между строк</b>\n"
-    "<blockquote>Она скучала и проверяет, интересна ли тебе. Ждёт не оправданий, "
-    "а тепла и инициативы.</blockquote>\n\n"
-    + _format_variants([
-        ("Игриво", "забыть тебя? пытался, не вышло 😏 рассказывай, что я пропустил"),
-        ("Тепло и честно", "не забыл, просто закрутился. и всё это время думал, что надо тебе написать — исправляюсь"),
-        ("С инициативой", "исправлюсь лучше вживую) как насчёт кофе в субботу?"),
+    "<blockquote>ахах ты пропал) я уж думала, ты меня забыл</blockquote>\n"
+    "💭 <b>Между строк:</b> скучала и проверяет интерес. Ждёт тепла, а не оправданий.\n\n"
+    + _format_variants_compact([
+        ("Игриво", "забыть тебя? пытался, не вышло 😏"),
+        ("Тепло", "не забыл, закрутился. думал о тебе — исправляюсь"),
+        ("Смело", "исправлюсь вживую) кофе в субботу?"),
     ])
-    + "\n\n👇 <b>А теперь перешли своё сообщение</b> — разберу так же."
+    + "\n\n👇 <b>Теперь перешли своё сообщение</b>"
 )
 
 
@@ -1688,25 +1695,20 @@ def first_try_result_kb(action_id: str | None = None) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     if action_id:
         b.button(text="🔄 Другие варианты", callback_data=f"ftregen:{action_id}")
-    b.button(text="🔗 Подсказывать прямо в чатах", callback_data="onb:connect")
+    b.button(text="🔗 Подключить к чатам", callback_data="onb:connect")
     b.adjust(1)
     return b.as_markup()
 
 
 _FIRST_TRY_FOOTER = (
-    "<blockquote>Нажми на вариант — он скопируется. Пришли следующее сообщение — "
-    "отвечу и на него.</blockquote>\n\n"
-    "💡 <b>Хочешь так в каждом чате?</b> Подключи меня к Telegram — буду "
-    "подсказывать прямо в переписке, без пересылки. Это минута."
+    "👆 Нажми на ответ — скопируется.\n"
+    "💡 Хочешь подсказки прямо в чатах? Подключи за минуту 👇"
 )
 
 
 def _first_try_text(subtext: str | None, variants: list[tuple[str, str]]) -> str:
-    head = (
-        f"💭 <b>Что между строк</b>\n<blockquote>{html.escape(subtext)}</blockquote>\n\n"
-        if subtext else ""
-    )
-    return f"{head}{_format_variants(variants)}\n\n{_FIRST_TRY_FOOTER}"
+    head = f"💭 <b>Между строк:</b> {html.escape(subtext)}\n\n" if subtext else ""
+    return f"{head}{_format_variants_compact(variants)}\n\n{_FIRST_TRY_FOOTER}"
 
 
 @dp.callback_query(F.data == "onb:example")

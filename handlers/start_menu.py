@@ -67,7 +67,7 @@ from app_state import (
 from handlers.subscription import _require_premium
 from handlers.referrals_gate import _credit_referral_if_pending
 from handlers.stars_tribute import _show_invite
-from handlers.redeem_menu import _send_main_menu, _with_back_to_menu
+from handlers.redeem_menu import _main_menu_logo, _send_main_menu, _with_back_to_menu
 from handlers.profile import (
     _GENDER_LABELS,
     _maybe_prompt_gender,
@@ -370,17 +370,19 @@ async def _send_start_menu(message: Message, telegram_id: str) -> None:
     # сообщение → разбор и варианты (handlers/reply.py), подключение — после.
     #   welcome_text = await _connect_steps_blockquote(message.bot)
     #   await _send_business_connect_prompt(message, welcome_text, parse_mode="HTML")
-    await message.answer(FIRST_TRY_WELCOME, reply_markup=first_try_kb(), parse_mode="HTML")
+    # С логотипом, как главное меню; без файла — просто текст.
+    logo = _main_menu_logo()
+    if logo is not None:
+        await message.answer_photo(logo, caption=FIRST_TRY_WELCOME, reply_markup=first_try_kb(), parse_mode="HTML")
+    else:
+        await message.answer(FIRST_TRY_WELCOME, reply_markup=first_try_kb(), parse_mode="HTML")
 
 
 FIRST_TRY_WELCOME = (
-    "👋 Привет! Я <b>CueMe</b> — подскажу, что ответить, чтобы переписка "
-    "не затухла, а дошла до встречи.\n\n"
-    "<b>Перешли мне сообщение</b>, на которое не знаешь, что ответить "
-    "(или просто вставь текст) — через пару секунд покажу:\n"
-    "• что человек на самом деле имел в виду\n"
-    "• 3 готовых ответа — нажми на любой, и он скопируется\n\n"
-    "Первый ответ — бесплатно 🎁"
+    "👋 Я <b>CueMe</b> — подскажу, что ответить.\n\n"
+    "<b>Перешли мне сообщение</b> — покажу, что человек имел в виду, "
+    "и дам 3 готовых ответа.\n\n"
+    "Первый — бесплатно 🎁"
 )
 
 

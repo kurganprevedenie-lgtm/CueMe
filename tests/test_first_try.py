@@ -63,8 +63,8 @@ def test_first_reply_is_free_then_uses_quota(env):
     msg = Msg()
     asyncio.run(env.reply._run_first_try(msg, None, "ахах ты пропал", 7))
     result = msg.out[0]
-    assert "Что между строк" in result.text and "Она скучала" in result.text
-    assert "<code>привет 😏</code>" in result.text and "Подключи меня" in result.text
+    assert "Между строк" in result.text and "Она скучала" in result.text
+    assert "<code>привет 😏</code>" in result.text and "Подключи за минуту" in result.text
     assert env.calls["charged"] == 0 and env.calls["gate"] == 0
     assert not storage.first_try_available("7")
     # Второй раз — через обычную квоту (тут гейт закрыт → генерации нет).
@@ -79,7 +79,7 @@ def test_subtext_failure_still_shows_variants(env, monkeypatch):
     storage.upsert_user("8", "user8")
     msg = Msg()
     asyncio.run(env.reply._run_first_try(msg, None, "привет", 8))
-    assert "Что между строк" not in msg.out[0].text and "<code>привет 😏</code>" in msg.out[0].text
+    assert "Между строк" not in msg.out[0].text and "<code>привет 😏</code>" in msg.out[0].text
 
 
 def test_llm_failure_keeps_free_try(env, monkeypatch):
@@ -100,3 +100,25 @@ def test_example_and_welcome_render():
     assert "Перешли мне сообщение" in start_menu.FIRST_TRY_WELCOME
     datas = [b.callback_data for row in start_menu.first_try_kb().inline_keyboard for b in row]
     assert "onb:example" in datas and "onb:connect" in datas
+
+
+def test_welcome_sent_with_logo(monkeypatch, tmp_path):
+    import main  # noqa: F401
+    from handlers import start_menu
+    sent = {}
+
+    class M:
+        async def answer_photo(self, photo, caption=None, **kw):
+            sent["photo"], sent["caption"] = photo, caption
+
+        async def answer(self, text, **kw):
+            sent["text"] = text
+
+    monkeypatch.setattr(start_menu, "list_contacts", lambda tid: [])
+    monkeypatch.setattr(start_menu, "_main_menu_logo", lambda: "LOGO_FILE_ID")
+    asyncio.run(start_menu._send_start_menu(M(), "1"))
+    assert sent["photo"] == "LOGO_FILE_ID" and "Перешли мне сообщение" in sent["caption"]
+    assert len(sent["caption"]) < 1024  # лимит подписи к фото
+    monkeypatch.setattr(start_menu, "_main_menu_logo", lambda: None)
+    asyncio.run(start_menu._send_start_menu(M(), "1"))
+    assert "Перешли мне сообщение" in sent["text"]

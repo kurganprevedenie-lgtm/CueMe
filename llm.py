@@ -3160,7 +3160,7 @@ async def read_subtext(incoming_msg: str, user_gender: str | None = None) -> str
         f"сообщение от {cf['gen']} и не знает, что ответить. Скажи ему, что "
         f"{cf['nom_cap'].lower()} на самом деле имеет в виду и чего ждёт в ответ.\n\n"
         "Требования:\n"
-        "- 1–2 коротких предложения, всего до 220 символов;\n"
+        "- одно короткое предложение, до 120 символов, без вступлений вроде «Она хочет сказать»;\n"
         "- конкретно про ЭТО сообщение: эмоция, скрытый мотив, проверка, "
         "ожидание — без общих фраз вроде «будь собой» и без советов;\n"
         "- обращайся к получателю на «ты», живым разговорным языком;\n"
@@ -3170,7 +3170,7 @@ async def read_subtext(incoming_msg: str, user_gender: str | None = None) -> str
     )
     raw = await _ask(prompt, max_tokens=700, tag="subtext", fast=True)
     text = _strip_wrapping_quotes(" ".join(raw.split()))
-    return text[:400]
+    return text[:300]
 
 
 async def live_coach_step(

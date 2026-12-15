@@ -193,16 +193,7 @@ async def _send_main_menu(target: Message, edit: bool = False) -> None:
 
     # Раньше edit=True всегда делал edit_text и терял логотип. Для добавления
     # фото к текстовому сообщению Telegram поддерживает editMessageMedia.
-    photo_path = Path(MAIN_MENU_LOGO_PATH) if MAIN_MENU_LOGO_PATH else None
-    if photo_path and photo_path.is_file():
-        photo = FSInputFile(photo_path)
-    elif MAIN_MENU_LOGO_FILE_ID:
-        photo = MAIN_MENU_LOGO_FILE_ID
-    else:
-        # Уже используемое имя логотипа на сервере; абсолютный путь от проекта,
-        # а не cwd. Позволяет показать его и без отдельной настройки в .env.
-        default_path = Path(__file__).resolve().parent.parent / "CueMeLogo1.png"
-        photo = FSInputFile(default_path) if default_path.is_file() else None
+    photo = _main_menu_logo()
     keyboard = main_menu_kb()
     if photo is None:
         logging.warning("main menu: логотип не настроен и CueMeLogo1.png отсутствует")
@@ -225,6 +216,19 @@ async def _send_main_menu(target: Message, edit: bool = False) -> None:
             await target.delete()
         except Exception:
             logging.warning("main menu: старый экран не удалось удалить")
+
+
+def _main_menu_logo():
+    """Логотип CueMe: файл из MAIN_MENU_LOGO_PATH → file_id → CueMeLogo1.png
+    в корне проекта (так он лежит на сервере). None — логотипа нет."""
+    photo_path = Path(MAIN_MENU_LOGO_PATH) if MAIN_MENU_LOGO_PATH else None
+    if photo_path and photo_path.is_file():
+        return FSInputFile(photo_path)
+    if MAIN_MENU_LOGO_FILE_ID:
+        return MAIN_MENU_LOGO_FILE_ID
+    # Абсолютный путь от проекта, а не cwd.
+    default_path = Path(__file__).resolve().parent.parent / "CueMeLogo1.png"
+    return FSInputFile(default_path) if default_path.is_file() else None
 
 
 async def _menu_screen_target(msg: Message) -> Message:
