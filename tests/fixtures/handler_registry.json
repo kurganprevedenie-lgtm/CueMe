@@ -285,6 +285,13 @@
  },
  {
   "event": "message",
+  "callback": "cmd_giveaway_post",
+  "filters": [
+   "Command(commands=['giveaway_post'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
+  ]
+ },
+ {
+  "event": "message",
   "callback": "cmd_premium",
   "filters": [
    "Command(commands=['premium'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
