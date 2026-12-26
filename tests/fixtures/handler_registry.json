@@ -285,13 +285,6 @@
  },
  {
   "event": "message",
-  "callback": "cmd_giveaway_post",
-  "filters": [
-   "Command(commands=['giveaway_post'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
-  ]
- },
- {
-  "event": "message",
   "callback": "cmd_premium",
   "filters": [
    "Command(commands=['premium'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
@@ -323,6 +316,27 @@
   "callback": "cmd_gift_premium",
   "filters": [
    "Command(commands=['gift_premium'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
+  ]
+ },
+ {
+  "event": "message",
+  "callback": "cmd_giveaway_post",
+  "filters": [
+   "Command(commands=['giveaway_post'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
+  ]
+ },
+ {
+  "event": "message",
+  "callback": "cmd_giveaway_stats",
+  "filters": [
+   "Command(commands=['giveaway'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
+  ]
+ },
+ {
+  "event": "message",
+  "callback": "cmd_giveaway_draw",
+  "filters": [
+   "Command(commands=['giveaway_draw'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
   ]
  },
  {
@@ -799,6 +813,13 @@
   "callback": "cb_gift_premium",
   "filters": [
    "F.GetAttributeOperation(name='data').GetAttributeOperation(name='startswith').CallOperation(args=['gift:'], kwargs=dict())"
+  ]
+ },
+ {
+  "event": "callback_query",
+  "callback": "cb_giveaway_check",
+  "filters": [
+   "F.GetAttributeOperation(name='data').ComparatorOperation(right='gw:check', comparator=eq)"
   ]
  },
  {

@@ -8,7 +8,7 @@ import logging
 from ui_emoji import icon
 from aiogram import Bot, F
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, LinkPreviewOptions, Message
+from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from config import (
     FIRST_BUILD_THRESHOLD,
@@ -226,54 +226,3 @@ async def cmd_emoji_preview(message: Message, bot: Bot) -> None:
     # Даже вызов из админской группы отправляет предпросмотр только в личку.
     from tools.preview_ui_emoji import send_preview
     await send_preview(bot, message.from_user.id)
-
-
-# ── /giveaway_post — готовый пост новогоднего розыгрыша (только админу) ──────
-# Пост уходит админу в личку, в канал он пересылает его сам: так сохраняются
-# анимированные эмодзи. Билет = новый друг по реф-ссылке (таблица referrals).
-# Условие «купи подписку» намеренно не ставим: платный вход — уже лотерея.
-
-def giveaway_post_html(bot_username: str) -> str:
-    bot_link = f'<a href="https://t.me/{bot_username}">бота CueMe</a>'
-    return (
-        f"{icon('gift')} <b>НОВОГОДНИЙ РОЗЫГРЫШ CUEME</b> {icon('gift')}\n\n"
-        f"<b>ДАРИМ 14 ПОДПИСОК PREMIUM</b> {icon('activation')}\n"
-        f"Чтобы в новом году переписки доходили до встреч {icon('warmth')}\n\n"
-        f"{icon('premium')} <b>ПРИЗЫ</b>\n"
-        "<blockquote>"
-        f"{icon('premium')} <b>ГОД PREMIUM</b> — тому, кто позовёт больше всех друзей\n"
-        f"{icon('stars')} <b>3 МЕСЯЦА</b> — 3 случайным участникам\n"
-        f"{icon('activation')} <b>1 МЕСЯЦ</b> — 10 случайным участникам"
-        "</blockquote>\n\n"
-        f"{icon('success')} <b>КАК УЧАСТВОВАТЬ</b>\n"
-        "<blockquote>"
-        f"<b>1.</b> Подпишись на {PROMO_CHANNEL_USERNAME}\n"
-        f"<b>2.</b> Открой {bot_link} и отправь /invite\n"
-        "<b>3.</b> Скинь свою ссылку друзьям"
-        "</blockquote>\n\n"
-        f"{icon('friends')} <b>1 ДРУГ = 1 БИЛЕТ</b>\n"
-        "Позвал десятерых — десять шансов. <b>ЛИМИТА НЕТ!</b>\n\n"
-        f"{icon('reply')} <b>ПОДАРОК СРАЗУ, БЕЗ РОЗЫГРЫША</b>\n"
-        "<blockquote>"
-        f"<b>+{REFERRAL_REPLY_BONUS} ОТВЕТОВ</b> за каждого друга\n"
-        f"<b>+{REFERRAL_PAID_REWARD_DAYS} ДНЕЙ PREMIUM</b>, если друг оформит подписку"
-        "</blockquote>\n\n"
-        f"{icon('waiting')} <b>ДО 31 ДЕКАБРЯ, 20:00 МСК</b>\n"
-        "Победителей объявим в этот же вечер здесь, в канале\n\n"
-        "<blockquote expandable><b>ПРАВИЛА</b>\n"
-        "Считаем друзей, которые впервые запустили бота по твоей ссылке после выхода "
-        "этого поста. Фейковые аккаунты не считаются. На момент итогов нужно быть "
-        "подписанным на канал. Один человек — один приз, его можно передать другу. "
-        "Покупать ничего не нужно.</blockquote>"
-    )
-
-
-@dp.message(Command("giveaway_post"))
-async def cmd_giveaway_post(message: Message, bot: Bot) -> None:
-    if not _is_admin(message.from_user.id):
-        return
-    me = await bot.get_me()
-    await bot.send_message(
-        message.from_user.id, giveaway_post_html(me.username), parse_mode="HTML",
-        link_preview_options=LinkPreviewOptions(is_disabled=True),
-    )

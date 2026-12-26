@@ -185,6 +185,11 @@ class GenderGateMiddleware(BaseMiddleware):
         if isinstance(event, CallbackQuery) and event.data in ("gender:male", "gender:female"):
             return await handler(event, data)
 
+        # Розыгрыш не должен теряться за вопросом про пол.
+        if (isinstance(event, CallbackQuery) and event.data == "gw:check") or (
+                isinstance(event, Message) and event.text == "/start giveaway"):
+            return await handler(event, data)
+
         if get_gender(telegram_id) is not None:
             return await handler(event, data)
 
@@ -211,7 +216,7 @@ _ADMIN_COMMANDS = {
     "suggestion_stats", "funnel_status", "test_reminders", "broadcast_admin",
     "broadcast_deleted_messages", "broadcast_deleted_paywall",
     "broadcast_invite", "broadcast_price_drop", "gift_premium", "emoji_preview",
-    "giveaway_post",
+    "giveaway_post", "giveaway", "giveaway_draw",
 }
 _ADMIN_CALLBACK_PREFIXES = ("bcast:", "export:", "gift:")
 

@@ -312,6 +312,14 @@ def init_db() -> None:
             -- (авто-пересборка его карточек). Пишет app_state._flush_user_llm_usage
             -- раз в минуту из llm_usage.drain_user_usage. cost_usd — расчёт по
             -- тарифу llm_pricing (0 для бесплатных/неизвестных), не списание.
+            CREATE TABLE IF NOT EXISTS giveaway_entries (
+                telegram_id TEXT PRIMARY KEY,
+                joined_at   TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS giveaway_meta (
+                key   TEXT PRIMARY KEY,   -- 'draw' — JSON: seed, excluded, verified
+                value TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS user_llm_usage (
                 telegram_id       TEXT NOT NULL,
                 day               TEXT NOT NULL,   -- UTC, YYYY-MM-DD
@@ -2267,6 +2275,51 @@ def count_paid_referrals(telegram_id: str) -> int:
             (telegram_id,),
         ).fetchone()
     return row["cnt"] if row else 0
+
+
+def join_giveaway(telegram_id: str) -> None:
+    with _conn() as conn:
+        conn.execute("INSERT OR IGNORE INTO giveaway_entries VALUES (?, ?)", (telegram_id, _now()))
+
+
+def giveaway_friends(telegram_id: str, start: str, end: str) -> int:
+    """Друзья, впервые запустившие бота по ссылке/коду за время розыгрыша."""
+    with _conn() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM referrals WHERE referrer_telegram_id = ? "
+            "AND created_at >= ? AND created_at < ?", (telegram_id, start, end),
+        ).fetchone()[0]
+
+
+def giveaway_standings(start: str, end: str) -> list[sqlite3.Row]:
+    """Участники (нажали кнопку до конца розыгрыша): friends — друзья за
+    период, active — сколько из них сделали в боте что-то кроме /start."""
+    with _conn() as conn:
+        return conn.execute(
+            """
+            SELECT g.telegram_id, g.joined_at, u.telegram_username AS username,
+                   COUNT(r.referred_telegram_id) AS friends,
+                   COALESCE(SUM(f.last_action IS NOT NULL AND f.last_action != 'cmd:/start'), 0) AS active
+            FROM giveaway_entries g
+            LEFT JOIN users u ON u.telegram_id = g.telegram_id
+            LEFT JOIN referrals r ON r.referrer_telegram_id = g.telegram_id
+                 AND r.created_at >= ? AND r.created_at < ?
+            LEFT JOIN users f ON f.telegram_id = r.referred_telegram_id
+            WHERE g.joined_at < ?
+            GROUP BY g.telegram_id ORDER BY friends DESC, g.joined_at
+            """, (start, end, end),
+        ).fetchall()
+
+
+def get_giveaway_draw() -> dict | None:
+    with _conn() as conn:
+        row = conn.execute("SELECT value FROM giveaway_meta WHERE key = 'draw'").fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def save_giveaway_draw(draw: dict) -> None:
+    with _conn() as conn:
+        conn.execute("INSERT OR REPLACE INTO giveaway_meta VALUES ('draw', ?)", (json.dumps(draw),))
 
 
 def count_successful_referrals(telegram_id: str) -> int:

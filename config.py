@@ -358,6 +358,9 @@ CHURN_HOURS = int(os.getenv("CHURN_HOURS", "24"))
 # отдельная механика) — разные каналы, разная логика проверки, не путать.
 # Награда даётся ОДИН раз за всё время (see promo_channel_reward_claimed в БД).
 PROMO_CHANNEL_USERNAME = os.getenv("PROMO_CHANNEL_USERNAME", "@CueMee")
+# Новогодний розыгрыш (handlers/giveaway.py): 26.12 00:00 — 31.12 20:00 МСК, время UTC.
+GIVEAWAY_START = os.getenv("GIVEAWAY_START", "2026-12-25T21:00:00+00:00")
+GIVEAWAY_END = os.getenv("GIVEAWAY_END", "2026-12-31T17:00:00+00:00")
 # Заменено 2026-10 на бонус попытками (PROMO_CHANNEL_*_BONUS выше), не на дни
 # полного Premium — см. пояснение у REFERRAL_REWARD_DAYS. Не удалено физически.
 # PROMO_CHANNEL_REWARD_DAYS = int(os.getenv("PROMO_CHANNEL_REWARD_DAYS", "3"))

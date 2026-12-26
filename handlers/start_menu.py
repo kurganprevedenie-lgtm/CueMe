@@ -447,9 +447,9 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
     # в users вообще), без требования Premium или подключения Автоматизации
     # чатов, см. коммент у _credit_referral_if_pending. Повторный /start (уже
     # не is_new) с тем же параметром — no-op, защита от повторного начисления.
+    parts = (message.text or "").split(maxsplit=1)
+    payload = parts[1].strip() if len(parts) == 2 else ""
     if is_new:
-        parts = (message.text or "").split(maxsplit=1)
-        payload = parts[1].strip() if len(parts) == 2 else ""
         if payload.startswith("ref") and len(payload) > 3:
             code = payload[3:].strip().upper()
             referrer_id = get_referrer_by_code(code)
@@ -457,7 +457,12 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
                 save_referral_pending(referrer_id, telegram_id)
                 await _credit_referral_if_pending(bot, telegram_id)
 
-    await _send_start_menu(message, telegram_id)
+    # Кнопка «Принять участие» под постом розыгрыша (/start giveaway): новичку
+    # — приветствие и следом экран розыгрыша, остальным сразу розыгрыш.
+    if is_new or payload != "giveaway":
+        await _send_start_menu(message, telegram_id)
+    if payload == "giveaway":
+        await handlers.giveaway._show_giveaway(message, bot, telegram_id)
     if not list_contacts(telegram_id):
         await state.set_state(FirstTry.waiting)
     username = message.from_user.username

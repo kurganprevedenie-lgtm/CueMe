@@ -599,3 +599,13 @@ https://github.com/kurganprevedenie-lgtm/CueMe
   обычная квота. События `gen_first_try`, `onb_example`, `onb_connect_click`.
 - Причина: в ноябре 47% новичков уходили, ничего не попробовав.
   Тесты: `tests/test_first_try.py`.
+
+## Новогодний розыгрыш (2026-12-26 … 31.12 20:00 МСК)
+- `handlers/giveaway.py`. Админ: `/giveaway_post` (пост с кнопкой, в канал
+  пересылается вручную), `/giveaway` (статистика), `/giveaway_draw [@ник …]`
+  (победители после конца; аргументы — исключить накрутчиков).
+- Кнопка → `/start giveaway` → `_show_giveaway`: подписка на канал, запись в
+  `giveaway_entries`. Билеты: 1 + друзья из `referrals` за период
+  (`GIVEAWAY_START`/`GIVEAWAY_END`). seed и исключения — в `giveaway_meta`,
+  повторный вызов даёт тот же список. Премиум выдаётся вручную `/gift_premium`.
+- Тесты: `tests/test_giveaway.py`.
