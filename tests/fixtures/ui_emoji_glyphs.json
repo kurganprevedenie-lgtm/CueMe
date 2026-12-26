@@ -1,0 +1,282 @@
+{
+  "👀": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5210956306952758910",
+    "emoji": "👀",
+    "is_animated": true,
+    "is_video": false
+  },
+  "✨": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5325547803936572038",
+    "emoji": "✨",
+    "is_animated": true,
+    "is_video": false
+  },
+  "⚡": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5456140674028019486",
+    "emoji": "⚡️",
+    "is_animated": true,
+    "is_video": false
+  },
+  "⛔": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5260293700088511294",
+    "emoji": "⛔️",
+    "is_animated": true,
+    "is_video": false
+  },
+  "❓": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5436113877181941026",
+    "emoji": "❓",
+    "is_animated": true,
+    "is_video": false
+  },
+  "💭": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5467538555158943525",
+    "emoji": "💭",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📊": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5231200819986047254",
+    "emoji": "📊",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📈": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5244837092042750681",
+    "emoji": "📈",
+    "is_animated": true,
+    "is_video": false
+  },
+  "❌": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5210952531676504517",
+    "emoji": "❌",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🔥": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5424972470023104089",
+    "emoji": "🔥",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🔍": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5231012545799666522",
+    "emoji": "🔍",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🔗": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5271604874419647061",
+    "emoji": "🔗",
+    "is_animated": true,
+    "is_video": false
+  },
+  "💎": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5427168083074628963",
+    "emoji": "💎",
+    "is_animated": true,
+    "is_video": false
+  },
+  "✉": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5253742260054409879",
+    "emoji": "✉️",
+    "is_animated": true,
+    "is_video": false
+  },
+  "💡": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5422439311196834318",
+    "emoji": "💡",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🙂": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5371073319107827779",
+    "emoji": "🙂",
+    "is_animated": true,
+    "is_video": false
+  },
+  "😏": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5370976574969486150",
+    "emoji": "😏",
+    "is_animated": true,
+    "is_video": false
+  },
+  "👉": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5471978009449731768",
+    "emoji": "👉",
+    "is_animated": true,
+    "is_video": false
+  },
+  "👆": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5469718869536940860",
+    "emoji": "👆",
+    "is_animated": true,
+    "is_video": false
+  },
+  "👇": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5470177992950946662",
+    "emoji": "👇",
+    "is_animated": true,
+    "is_video": false
+  },
+  "✍": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5470060791883374114",
+    "emoji": "✍️",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🤷": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5395517004486551976",
+    "emoji": "🤷",
+    "is_animated": true,
+    "is_video": false
+  },
+  "💫": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5469741319330996757",
+    "emoji": "💫",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🚀": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5445284980978621387",
+    "emoji": "🚀",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📱": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5407025283456835913",
+    "emoji": "📱",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📺": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5373330964372004748",
+    "emoji": "📺",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🧭": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5433825729060018456",
+    "emoji": "🧭",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📨": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5406631276042002796",
+    "emoji": "📨",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📬": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5350421256627838238",
+    "emoji": "📬",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📂": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5431721976769027887",
+    "emoji": "📂",
+    "is_animated": true,
+    "is_video": false
+  },
+  "💘": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5452140079495518256",
+    "emoji": "💘",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🎯": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5350460637182993292",
+    "emoji": "🎯",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📅": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5413879192267805083",
+    "emoji": "🗓",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📢": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5424818078833715060",
+    "emoji": "📣",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📄": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5334882760735598374",
+    "emoji": "📝",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🧩": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5237799019329105246",
+    "emoji": "🧠",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🔓": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5330115548900501467",
+    "emoji": "🔑",
+    "is_animated": true,
+    "is_video": false
+  },
+  "🕒": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5413704112220949842",
+    "emoji": "⏰",
+    "is_animated": true,
+    "is_video": false
+  },
+  "⏱": {
+    "set": "RestrictedEmoji",
+    "custom_emoji_id": "5413704112220949842",
+    "emoji": "⏰",
+    "is_animated": true,
+    "is_video": false
+  },
+  "📋": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5271604874419647061",
+    "emoji": "🔗",
+    "is_animated": true,
+    "is_video": false
+  }
+}

@@ -3,7 +3,7 @@
 Вынесено из main.py без изменения логики (строки 6315–6930 исходного файла).
 Порядок регистрации хендлеров задаёт main.py порядком импорта модулей —
 этот модуль нельзя импортировать раньше предыдущих (см. tests/test_handler_registry.py)."""
-from ui_emoji import theme_keyboard
+from ui_emoji import icon, theme_keyboard
 import asyncio
 import html
 import logging
@@ -315,7 +315,7 @@ async def _connect_steps_blockquote(bot: Bot) -> str:
     демо (cb_onboarding_show_connect) и funnel-напоминания стадии 'connect'."""
     me = await bot.get_me()
     return (
-        "<blockquote>❓ Подключить бота:\n"
+        f"<blockquote>{icon('question')} Подключить бота:\n"
         "1. Настройки → «Изменить» рядом с профилем\n"
         "2. Автоматизация чатов\n"
         f"3. Впиши @{me.username} и выбери меня\n"

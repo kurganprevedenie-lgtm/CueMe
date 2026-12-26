@@ -128,7 +128,7 @@ def test_arbitrary_user_custom_emoji_untouched():
     text = '<tg-emoji emoji-id="111">😎</tg-emoji>'
     method = SendMessage(chat_id=1, text=text)
     assert ui.ordinary_method(method).text == text
-    assert not ui._has_ui_icons(method)
+    assert ui.decorate(method) == method
 
 
 def test_silent_stripping_does_not_duplicate_and_disables_custom_ui():
@@ -196,7 +196,7 @@ def test_long_llm_text_is_split_before_html_escaping():
 def test_rich_message_fallback_keeps_other_formatting():
     rich = f"<p><b>{ui.icon('analysis')} Анализ</b></p><blockquote>💬 Цитата</blockquote>"
     method = SendRichMessage(chat_id=1, rich_message=InputRichMessage(html=rich))
-    assert ui._has_ui_icons(method)
+    assert ui.ordinary_method(method) != method
     plain = ui.ordinary_method(method)
     assert plain.rich_message.html == "<p><b>🔬 Анализ</b></p><blockquote>💬 Цитата</blockquote>"
     assert method.rich_message.html == rich
@@ -315,3 +315,73 @@ def test_connect_screen_support_button_has_icon():
     from handlers import start_menu
     support = start_menu.business_connect_kb().inline_keyboard[-1][0]
     assert support.text == "Поддержка" and support.icon_custom_emoji_id
+
+
+def test_glyph_ids_match_sticker_set_response():
+    catalog = json.loads((Path(__file__).parent / "fixtures/ui_emoji_glyphs.json").read_text(encoding="utf-8"))
+    for glyph, actual in catalog.items():
+        assert ui.GLYPHS[glyph] == actual["custom_emoji_id"] and actual["is_animated"]
+    assert set(ui.GLYPHS.values()) <= {a["custom_emoji_id"] for a in catalog.values()} | set(ui._IDS)
+
+
+def test_decorate_html_skips_quotes_code_and_mid_sentence():
+    source = ("👀 <b>Пример</b>\n<blockquote>👀 чужое</blockquote>\n<code>🔥 ответ</code>\n"
+              "<b>📈 Динамика</b>\nпридёт 🔥 завтра\nнажми «👀 Показать»\nГотово ✅")
+    out = ui._decorate_html(source)
+    assert out.count("<tg-emoji") == 4
+    assert "<blockquote>👀 чужое</blockquote>" in out and "<code>🔥 ответ</code>" in out
+    assert "придёт 🔥 завтра" in out
+    import re
+    assert re.sub(r"</?tg-emoji[^>]*>", "", out) == source
+    assert ui._decorate_html(ui.icon("gift") + " x") == ui.icon("gift") + " x"
+
+
+def test_decorate_plain_text_uses_utf16_entities_and_keeps_existing():
+    from aiogram.types import MessageEntity
+    text = "🗑 Удалено\n\n👤 Автор: Аня\n\n👀 привет\n\n⚠️ Конец"
+    quote = MessageEntity(type="blockquote", offset=ui._u16(text[:text.index("👀")]), length=9)
+    method = SendMessage(chat_id=1, text=text, entities=[quote])
+    out = ui.decorate(method)
+    assert out.text == text and out.entities[0] == quote and method.entities == [quote]
+    raw = text.encode("utf-16-le")
+    covered = [raw[e.offset * 2:(e.offset + e.length) * 2].decode("utf-16-le") for e in out.entities[1:]]
+    assert covered == ["🗑", "👤", "⚠️"]
+
+
+def test_decorate_buttons_but_not_contacts_channels_or_business():
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="👀 Показать", callback_data="delrev:1"),
+        InlineKeyboardButton(text="👀 Аня", callback_data="reply:7"),
+        InlineKeyboardButton(text="🎁 УЧАСТВОВАТЬ", url="https://t.me/x", style="success")]])
+    a, b, c = ui.decorate(SendMessage(chat_id=1, text="x", reply_markup=kb)).reply_markup.inline_keyboard[0]
+    assert a.text == "Показать" and a.icon_custom_emoji_id == ui.GLYPHS["👀"] and a.callback_data == "delrev:1"
+    assert b.text == "👀 Аня" and not b.icon_custom_emoji_id
+    assert c.style == "success" and c.url == "https://t.me/x" and c.icon_custom_emoji_id
+    assert kb.inline_keyboard[0][0].text == "👀 Показать"
+    for extra in ({"chat_id": "@CueMee"}, {"chat_id": 1, "business_connection_id": "b"}):
+        method = SendMessage(text="👀 x", reply_markup=kb, **extra)
+        assert ui.decorate(method) is method
+
+
+def test_rejected_decoration_sends_original_text_and_foreign_error_does_not_pause():
+    async def run(fail_times):
+        calls, middleware = [], ui.UiEmojiFallback()
+        method = SendMessage(chat_id=1, text="👀 Привет")
+        async def request(bot, sent):
+            calls.append(sent)
+            if len(calls) <= fail_times:
+                raise TelegramBadRequest(method=sent, message="not enough rights")
+            return "ok"
+        try:
+            await middleware(request, None, method)
+        except TelegramBadRequest:
+            pass
+        return calls, middleware.available
+    calls, available = asyncio.run(run(1))
+    assert calls[0].entities and calls[1] == method_plain("👀 Привет") and not available
+    calls, available = asyncio.run(run(2))
+    assert len(calls) == 2 and available
+
+
+def method_plain(text):
+    return SendMessage(chat_id=1, text=text)

@@ -109,7 +109,7 @@ def test_existing_server_logo_used_without_extra_env_setting(configured, monkeyp
 def test_photo_caption_emoji_fallback():
     method = EditMessageMedia(chat_id=1, message_id=2,
         media=InputMediaPhoto(media="saved-logo", caption=ui_emoji.icon("welcome") + " Меню", parse_mode="HTML"))
-    assert ui_emoji._has_ui_icons(method)
+    assert ui_emoji.ordinary_method(method) != method
     plain = ui_emoji.ordinary_method(method)
     assert plain.media.caption == "👋 Меню" and plain.media.media == "saved-logo"
     assert method.media.caption.startswith("<tg-emoji")

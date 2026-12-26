@@ -166,5 +166,12 @@
     "emoji": "ℹ️",
     "is_animated": true,
     "is_video": false
+  },
+  "question": {
+    "set": "NewsEmoji",
+    "custom_emoji_id": "5436113877181941026",
+    "emoji": "❓",
+    "is_animated": true,
+    "is_video": false
   }
 }
