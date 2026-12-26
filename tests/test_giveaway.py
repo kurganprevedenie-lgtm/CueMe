@@ -3,6 +3,7 @@ import re
 from types import SimpleNamespace as NS
 
 import pytest
+from aiogram.exceptions import TelegramBadRequest
 
 import main  # noqa: F401
 import storage
@@ -24,6 +25,13 @@ class Bot:
 
     async def send_message(self, chat_id, text, **kw):
         self.sent.append((chat_id, text, kw))
+
+    async def send_photo(self, chat_id, photo, caption=None, **kw):
+        if self.status == "no_rights":
+            raise TelegramBadRequest(method=None, message="not enough rights")
+        assert photo.path.is_file()
+        self.sent.append((chat_id, caption, kw))
+        return NS(message_id=77)
 
 
 class Msg:
@@ -57,8 +65,28 @@ def test_post_only_for_admin_with_button(monkeypatch):
     asyncio.run(gw.cmd_giveaway_post(Msg(999), bot))
     chat, text, kw = bot.sent[0]
     assert chat == 999 and text.count("<tg-emoji ") >= 10
-    assert len(re.sub(r"<[^>]+>", "", text)) < 4096
-    assert kw["reply_markup"].inline_keyboard[0][0].url == "https://t.me/TestBot?start=giveaway"
+    assert len(re.sub(r"<[^>]+>", "", text).encode("utf-16-le")) // 2 <= 1024  # подпись к фото
+    button = kw["reply_markup"].inline_keyboard[0][0]
+    assert button.url == "https://t.me/TestBot?start=giveaway" and button.style == "success"
+    assert bot.sent[1][2]["reply_markup"].inline_keyboard[0][0].callback_data == "gw:publish"
+
+
+@pytest.mark.parametrize("uid,status,posted,note", [
+    (5, "member", 0, None), (999, "member", 1, "CueMee/77"), (999, "no_rights", 0, "not enough rights"),
+])
+def test_publish_to_channel(uid, status, posted, note):
+    edits = []
+
+    async def edit_text(text, **kw):
+        edits.append(text)
+
+    async def answer(*a, **kw):
+        pass
+    bot = Bot(status)
+    call = NS(from_user=NS(id=uid), message=NS(edit_text=edit_text), answer=answer)
+    asyncio.run(gw.cb_giveaway_publish(call, bot))
+    assert [c for c, *_ in bot.sent] == ["@CueMee"] * posted
+    assert (note in edits[-1]) if note else edits == []
 
 
 @pytest.mark.parametrize("status,joined", [("member", True), ("left", False), ("error", False)])

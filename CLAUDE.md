@@ -601,8 +601,8 @@ https://github.com/kurganprevedenie-lgtm/CueMe
   Тесты: `tests/test_first_try.py`.
 
 ## Новогодний розыгрыш (2026-12-26 … 31.12 20:00 МСК)
-- `handlers/giveaway.py`. Админ: `/giveaway_post` (пост с кнопкой, в канал
-  пересылается вручную), `/giveaway` (статистика), `/giveaway_draw [@ник …]`
+- `handlers/giveaway.py`. Админ: `/giveaway_post` (фото
+  `assets/giveaway_2026.jpg` + пост; `gw:publish` выкладывает его в канал), `/giveaway` (статистика), `/giveaway_draw [@ник …]`
   (победители после конца; аргументы — исключить накрутчиков).
 - Кнопка → `/start giveaway` → `_show_giveaway`: подписка на канал, запись в
   `giveaway_entries`. Билеты: 1 + друзья из `referrals` за период

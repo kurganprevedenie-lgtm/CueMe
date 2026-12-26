@@ -11,13 +11,14 @@ import logging
 import math
 import secrets
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import quote
 
 from aiogram import Bot, F
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
-    CallbackQuery, CopyTextButton, InlineKeyboardMarkup, LinkPreviewOptions, Message,
+    CallbackQuery, CopyTextButton, FSInputFile, InlineKeyboardMarkup, LinkPreviewOptions, Message,
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -89,19 +90,60 @@ def giveaway_post_html(link: str) -> str:
     )
 
 
-@dp.message(Command("giveaway_post"))
-async def cmd_giveaway_post(message: Message, bot: Bot) -> None:
-    """Пост — админу в личку, в канал он пересылает сам: анимированные эмодзи
-    бот может слать в личку, а в канал — не всегда. URL-кнопка переживает
-    пересылку (но не «Скрыть имя отправителя» — на этот случай ссылка и в тексте)."""
-    if not _is_admin(message.from_user.id):
-        return
+_POST_IMAGE = Path(__file__).resolve().parent.parent / "assets" / "giveaway_2026.jpg"
+
+
+async def _send_post(bot: Bot, chat_id: int | str) -> Message:
     link = f"https://t.me/{(await bot.get_me()).username}?start=giveaway"
     b = InlineKeyboardBuilder()
-    b.button(text="🎁 ПРИНЯТЬ УЧАСТИЕ", url=link)
+    b.button(text="🎁 ПРИНЯТЬ УЧАСТИЕ", url=link, style="success")  # зелёная
+    return await bot.send_photo(
+        chat_id, FSInputFile(_POST_IMAGE), caption=giveaway_post_html(link),
+        parse_mode="HTML", reply_markup=b.as_markup(),
+    )
+
+
+@dp.message(Command("giveaway_post"))
+async def cmd_giveaway_post(message: Message, bot: Bot) -> None:
+    """Пост админу в личку и отдельно — кнопка публикации. При пересылке без
+    имени отправителя Telegram убирает кнопку, поэтому бот может выложить пост
+    в канал сам. Но анимированные эмодзи в канале Telegram даёт не всем ботам."""
+    if not _is_admin(message.from_user.id):
+        return
+    await _send_post(bot, message.from_user.id)
+    b = InlineKeyboardBuilder()
+    b.button(text=f"📢 Опубликовать в {PROMO_CHANNEL_USERNAME}", callback_data="gw:publish")
     await bot.send_message(
-        message.from_user.id, giveaway_post_html(link), parse_mode="HTML",
-        reply_markup=b.as_markup(), link_preview_options=_NO_PREVIEW,
+        message.from_user.id,
+        "Так выглядит пост. Нажми кнопку ниже, и я сразу выложу его в канал от имени "
+        "канала, без «Переслано от».",
+        reply_markup=b.as_markup(),
+    )
+
+
+@dp.callback_query(F.data == "gw:publish")
+async def cb_giveaway_publish(call: CallbackQuery, bot: Bot) -> None:
+    if not _is_admin(call.from_user.id):
+        await call.answer()
+        return
+    await call.answer("Публикую…")
+    # Кнопку убираем до отправки, чтобы двойное нажатие не дало два поста.
+    try:
+        await call.message.edit_text("Публикую…")
+    except TelegramBadRequest:
+        return
+    try:
+        post = await _send_post(bot, PROMO_CHANNEL_USERNAME)
+    except TelegramAPIError as exc:
+        logging.exception("giveaway: пост не опубликован")
+        await call.message.edit_text(
+            f"Не получилось опубликовать: {exc.message}\n\n"
+            "Проверь, что бот — админ канала с правом «Публикация сообщений», "
+            "и отправь /giveaway_post ещё раз."
+        )
+        return
+    await call.message.edit_text(
+        f"Опубликовано: https://t.me/{PROMO_CHANNEL_USERNAME.lstrip('@')}/{post.message_id}"
     )
 
 
