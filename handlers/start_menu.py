@@ -3,7 +3,7 @@
 Вынесено из main.py без изменения логики (строки 6315–6930 исходного файла).
 Порядок регистрации хендлеров задаёт main.py порядком импорта модулей —
 этот модуль нельзя импортировать раньше предыдущих (см. tests/test_handler_registry.py)."""
-from ui_emoji import icon, theme_keyboard
+from ui_emoji import theme_keyboard
 import asyncio
 import html
 import logging
@@ -67,14 +67,14 @@ from app_state import (
 from handlers.subscription import _require_premium
 from handlers.referrals_gate import _credit_referral_if_pending
 from handlers.stars_tribute import _show_invite
-from handlers.redeem_menu import _main_menu_logo, _send_main_menu, _with_back_to_menu
+from handlers.redeem_menu import _send_main_menu, _with_back_to_menu
 from handlers.profile import (
     _GENDER_LABELS,
     _maybe_prompt_gender,
     contacts_kb,
     gender_kb,
 )
-from handlers.cards import FirstTry, Setup, _gen_interaction_card, _gen_style_card
+from handlers.cards import Setup, _gen_interaction_card, _gen_style_card
 from handlers.analysis import _show_deep_analysis, _show_ideal_date
 import handlers  # ссылки по модулю: имена ниже по исходному main.py / общее состояние
 
@@ -364,47 +364,20 @@ async def _send_start_menu(message: Message, telegram_id: str) -> None:
         await _send_main_menu(message)
         return
 
-    # 2026-12-14: было — сразу инструкция подключения Автоматизации чатов.
-    # Из ноябрьских новичков 47% уходили, ничего не попробовав (717 из 813
-    # без пола — только /start). Теперь сначала «Первый ответ»: перешли
-    # сообщение → разбор и варианты (handlers/reply.py), подключение — после.
-    #   welcome_text = await _connect_steps_blockquote(message.bot)
-    #   await _send_business_connect_prompt(message, welcome_text, parse_mode="HTML")
-    # С логотипом, как главное меню; без файла — просто текст.
-    logo = _main_menu_logo()
-    if logo is not None:
-        await message.answer_photo(logo, caption=FIRST_TRY_WELCOME, reply_markup=first_try_kb(), parse_mode="HTML")
-    else:
-        await message.answer(FIRST_TRY_WELCOME, reply_markup=first_try_kb(), parse_mode="HTML")
+    # Демо-тизер убран — сразу показываем инструкцию по подключению
+    # (раньше была за тапом «Использовать бота», см. комментарий у
+    # DEMO_TEASER_TEXT выше).
+    welcome_text = await _connect_steps_blockquote(message.bot)
+    await _send_business_connect_prompt(message, welcome_text, parse_mode="HTML")
 
 
-FIRST_TRY_WELCOME = (
-    f"{icon('welcome')} Я <b>CueMe</b> — подскажу, что ответить.\n\n"
-    "<b>Перешли мне сообщение</b> — покажу, что человек имел в виду, "
-    "и дам 3 готовых ответа.\n\n"
-    f"Первый — бесплатно {icon('gift')}"
-)
-
-
-def first_try_kb() -> InlineKeyboardMarkup:
-    return theme_keyboard(InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="👀 Показать на примере", callback_data="onb:example")],
-        [InlineKeyboardButton(text="🔗 Подключить к чатам Telegram", callback_data="onb:connect")],
-        [InlineKeyboardButton(text="🆘 Поддержка", url="https://t.me/CueMeSupport")],
-    ]))
-
-
-@dp.callback_query(F.data == "onb:connect")
-async def cb_onboarding_connect(call: CallbackQuery, bot: Bot) -> None:
-    """Инструкция подключения — теперь по кнопке (из приветствия и после
-    первого ответа), а не первым экраном."""
+@dp.callback_query(F.data.in_({"onb:connect", "onb:example"}) | F.data.startswith("ftregen:"))
+async def cb_old_first_try_buttons(call: CallbackQuery, bot: Bot) -> None:
+    """Кнопки в сообщениях, оставшихся от теста «Первый ответ» (15–26.12.2026),
+    ведут на инструкцию подключения, а не молчат."""
     await call.answer()
-    try:
-        record_event(str(call.from_user.id), "onb_connect_click")
-    except Exception:
-        logging.exception("onb:connect: не удалось записать событие")
-    welcome_text = await _connect_steps_blockquote(bot)
-    await _send_business_connect_prompt(call.message, welcome_text, parse_mode="HTML")
+    await _send_business_connect_prompt(
+        call.message, await _connect_steps_blockquote(bot), parse_mode="HTML")
 
 
 # @dp.callback_query(F.data == "onb:show_connect")
@@ -463,8 +436,6 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
         await _send_start_menu(message, telegram_id)
     if payload == "giveaway":
         await handlers.giveaway._show_giveaway(message, bot, telegram_id)
-    if not list_contacts(telegram_id):
-        await state.set_state(FirstTry.waiting)
     username = message.from_user.username
     is_test_account = bool(username) and username.lower() in TEST_ACCOUNT_USERNAMES
     if is_new and ADMIN_GROUP_CHAT_ID and not is_test_account:

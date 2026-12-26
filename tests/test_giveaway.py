@@ -127,6 +127,27 @@ def test_start_payload_opens_giveaway_for_existing_and_new(monkeypatch):
     assert shown == ["menu", "giveaway", "giveaway", "menu"]
 
 
+def test_newcomer_sees_connect_screen_and_old_buttons_lead_there(monkeypatch):
+    shown = []
+
+    async def prompt(message, text, **kw):
+        shown.append(text)
+
+    async def steps(bot):
+        return "steps"
+
+    async def noop(*a, **kw):
+        pass
+    monkeypatch.setattr(start_menu, "_send_business_connect_prompt", prompt)
+    monkeypatch.setattr(start_menu, "_connect_steps_blockquote", steps)
+    msg = Msg(5)
+    msg.bot = Bot()
+    asyncio.run(start_menu._send_start_menu(msg, "5"))
+    call = NS(from_user=NS(id=5), message=msg, answer=noop, data="onb:connect")
+    asyncio.run(start_menu.cb_old_first_try_buttons(call, Bot()))
+    assert shown == ["steps", "steps"]
+
+
 def _draw(monkeypatch, bot, args=""):
     monkeypatch.setattr(gw, "_is_over", lambda: True)
     msg = Msg(999)

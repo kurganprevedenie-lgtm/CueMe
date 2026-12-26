@@ -311,8 +311,7 @@ def test_custom_emoji_retried_after_pause(monkeypatch):
     assert middleware.available
 
 
-def test_first_try_welcome_uses_icons():
+def test_connect_screen_support_button_has_icon():
     from handlers import start_menu
-    assert start_menu.FIRST_TRY_WELCOME.count("<tg-emoji ") == 2
-    support = start_menu.first_try_kb().inline_keyboard[-1][0]
+    support = start_menu.business_connect_kb().inline_keyboard[-1][0]
     assert support.text == "Поддержка" and support.icon_custom_emoji_id

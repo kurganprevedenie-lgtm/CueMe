@@ -590,17 +590,11 @@ https://github.com/kurganprevedenie-lgtm/CueMe
   кроме активной Stars-подписки пригласившего (её статус не подменяем).
 - Текст /invite и /help упоминает награду. Тесты: `tests/test_referral_paid_reward.py`.
 
-## Первый экран: «Первый ответ» до подключения (2026-12-14)
-- Новичок без контактов после /start видит `start_menu.FIRST_TRY_WELCOME`
-  («перешли сообщение»), состояние `cards.FirstTry.waiting`. Кнопки: пример
-  (`onb:example`, статичный `reply.FIRST_TRY_EXAMPLE_HTML`), подключение
-  (`onb:connect` — прежняя инструкция Автоматизации чатов).
-- `reply._run_first_try`: варианты тем же `suggest_reply_variants` + параллельно
-  `llm.read_subtext` («Что между строк», tag `subtext`). Первый раз бесплатно
-  (`users.demo_trial_used`, `first_try_available`/`mark_first_try_used`), дальше
-  обычная квота. События `gen_first_try`, `onb_example`, `onb_connect_click`.
-- Причина: в ноябре 47% новичков уходили, ничего не попробовав.
-  Тесты: `tests/test_first_try.py`.
+## Старт новичка (возвращён прежний 2026-12-26)
+- Первый экран — сразу инструкция подключения. Тест «Первый ответ» (15–22.12,
+  `50e720f`) оплаты не поднял (0.79% против 0.82%), подключали реже (44% против
+  62%) — откачен. Кнопки из старых сообщений теста (`onb:connect`, `onb:example`,
+  `ftregen:`) ведут на инструкцию: `start_menu.cb_old_first_try_buttons`.
 
 ## Новогодний розыгрыш (2026-12-26 … 31.12 20:00 МСК)
 - `handlers/giveaway.py`. Админ: `/giveaway_post` (фото

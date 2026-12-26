@@ -249,14 +249,6 @@
  },
  {
   "event": "message",
-  "callback": "handle_first_try",
-  "filters": [
-   "State(state='waiting', group_name=None, group=FirstTry)",
-   "_not_command"
-  ]
- },
- {
-  "event": "message",
   "callback": "cmd_rebuild",
   "filters": [
    "Command(commands=['rebuild'], ignore_case=False, ignore_mention=False, magic=None, prefix='/')"
@@ -572,9 +564,9 @@
  },
  {
   "event": "callback_query",
-  "callback": "cb_onboarding_connect",
+  "callback": "cb_old_first_try_buttons",
   "filters": [
-   "F.GetAttributeOperation(name='data').ComparatorOperation(right='onb:connect', comparator=eq)"
+   "F.GetAttributeOperation(name='data').FunctionOperation(function=in_op, args=[['onb:connect', 'onb:example']], kwargs=dict()).ImportantCombinationOperation(right=F.GetAttributeOperation(name='data').GetAttributeOperation(name='startswith').CallOperation(args=['ftregen:'], kwargs=dict()), combinator=or_op)"
   ]
  },
  {
@@ -694,20 +686,6 @@
   "callback": "cb_live_regen",
   "filters": [
    "F.GetAttributeOperation(name='data').GetAttributeOperation(name='startswith').CallOperation(args=['liveregen:'], kwargs=dict())"
-  ]
- },
- {
-  "event": "callback_query",
-  "callback": "cb_first_try_example",
-  "filters": [
-   "F.GetAttributeOperation(name='data').ComparatorOperation(right='onb:example', comparator=eq)"
-  ]
- },
- {
-  "event": "callback_query",
-  "callback": "cb_first_try_regen",
-  "filters": [
-   "F.GetAttributeOperation(name='data').GetAttributeOperation(name='startswith').CallOperation(args=['ftregen:'], kwargs=dict())"
   ]
  },
  {
