@@ -281,3 +281,38 @@ def test_help_documents_links_and_back():
     asyncio.run(service_cmds.cb_help_documents(call))
 
     assert "Помощь" in message.edit_text.await_args.args[0]
+
+
+def _run_stripped(middleware, chat_id, chat_type):
+    """Telegram доставил сообщение, но убрал custom_emoji."""
+    from types import SimpleNamespace as NS
+    from aiogram.methods import SendMessage
+
+    async def request(bot, method):
+        return NS(entities=[], chat=NS(type=chat_type))
+    asyncio.run(middleware(request, None, SendMessage(chat_id=chat_id, text=ui.icon("gift"))))
+
+
+@pytest.mark.parametrize("chat_id,chat_type,still_on", [
+    ("@CueMee", "channel", True), (-100123, "channel", True), (1, "private", False),
+])
+def test_channel_strip_does_not_disable_private_chats(chat_id, chat_type, still_on):
+    middleware = ui.UiEmojiFallback()
+    _run_stripped(middleware, chat_id, chat_type)
+    assert middleware.available is still_on
+
+
+def test_custom_emoji_retried_after_pause(monkeypatch):
+    middleware = ui.UiEmojiFallback()
+    _run_stripped(middleware, 1, "private")
+    assert not middleware.available
+    now = ui.time.monotonic()
+    monkeypatch.setattr(ui.time, "monotonic", lambda: now + ui._RETRY_AFTER_SECONDS + 1)
+    assert middleware.available
+
+
+def test_first_try_welcome_uses_icons():
+    from handlers import start_menu
+    assert start_menu.FIRST_TRY_WELCOME.count("<tg-emoji ") == 2
+    support = start_menu.first_try_kb().inline_keyboard[-1][0]
+    assert support.text == "Поддержка" and support.icon_custom_emoji_id

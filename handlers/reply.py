@@ -1697,7 +1697,7 @@ def first_try_result_kb(action_id: str | None = None) -> InlineKeyboardMarkup:
         b.button(text="🔄 Другие варианты", callback_data=f"ftregen:{action_id}")
     b.button(text="🔗 Подключить к чатам", callback_data="onb:connect")
     b.adjust(1)
-    return b.as_markup()
+    return theme_keyboard(b.as_markup())
 
 
 _FIRST_TRY_FOOTER = (

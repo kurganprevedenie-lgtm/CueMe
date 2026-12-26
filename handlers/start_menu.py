@@ -3,7 +3,7 @@
 Вынесено из main.py без изменения логики (строки 6315–6930 исходного файла).
 Порядок регистрации хендлеров задаёт main.py порядком импорта модулей —
 этот модуль нельзя импортировать раньше предыдущих (см. tests/test_handler_registry.py)."""
-from ui_emoji import theme_keyboard
+from ui_emoji import icon, theme_keyboard
 import asyncio
 import html
 import logging
@@ -252,7 +252,7 @@ async def _business_connect_text(bot: Bot) -> str:
 
 
 def business_connect_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
+    return theme_keyboard(InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="Подключить", url="tg://settings/edit")],
         [InlineKeyboardButton(text="👀 Видео-инструкция", url="https://t.me/CueMee")],
         # "👑 Подписка" убрана с этого экрана (задача: стартовый экран не
@@ -260,7 +260,7 @@ def business_connect_kb() -> InlineKeyboardMarkup:
         # "👑 Подписка" в главном меню (main_menu_kb) и команду /premium.
         [InlineKeyboardButton(text="✨ Возможности бота", url="https://t.me/CueMee")],
         [InlineKeyboardButton(text="🆘 Поддержка", url="https://t.me/CueMeSupport")],
-    ])
+    ]))
 
 
 # demo_teaser_kb — клавиатура под убранным демо-тизером, см. комментарий у
@@ -379,19 +379,19 @@ async def _send_start_menu(message: Message, telegram_id: str) -> None:
 
 
 FIRST_TRY_WELCOME = (
-    "👋 Я <b>CueMe</b> — подскажу, что ответить.\n\n"
+    f"{icon('welcome')} Я <b>CueMe</b> — подскажу, что ответить.\n\n"
     "<b>Перешли мне сообщение</b> — покажу, что человек имел в виду, "
     "и дам 3 готовых ответа.\n\n"
-    "Первый — бесплатно 🎁"
+    f"Первый — бесплатно {icon('gift')}"
 )
 
 
 def first_try_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
+    return theme_keyboard(InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="👀 Показать на примере", callback_data="onb:example")],
         [InlineKeyboardButton(text="🔗 Подключить к чатам Telegram", callback_data="onb:connect")],
         [InlineKeyboardButton(text="🆘 Поддержка", url="https://t.me/CueMeSupport")],
-    ])
+    ]))
 
 
 @dp.callback_query(F.data == "onb:connect")

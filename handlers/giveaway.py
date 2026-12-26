@@ -115,8 +115,9 @@ async def cmd_giveaway_post(message: Message, bot: Bot) -> None:
     b.button(text=f"📢 Опубликовать в {PROMO_CHANNEL_USERNAME}", callback_data="gw:publish")
     await bot.send_message(
         message.from_user.id,
-        "Так выглядит пост. Нажми кнопку ниже, и я сразу выложу его в канал от имени "
-        "канала, без «Переслано от».",
+        "Так выглядит пост. Чтобы эмодзи в канале двигались, перешли его туда сам, "
+        "не скрывая отправителя.\n\nКнопка ниже сразу выложит пост от имени канала, без "
+        "«Переслано от», но эмодзи там будут обычными: так Telegram ограничивает ботов.",
         reply_markup=b.as_markup(),
     )
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import html
 import logging
 import re
+import time
 
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from aiogram.exceptions import TelegramBadRequest
@@ -91,7 +92,7 @@ _BUTTON_ROLES = {
     f"💬 Ответ с {APP_NAME}": "reply", "🔬 Анализ собеседника": "analysis",
     "💐 Идеальное свидание": "date", "👑 Подписка": "premium",
     "🗑 Удалённые сообщения": "deleted", "🆘 Помощь": "support",
-    "🆘 Написать в поддержку": "support", "👥 Реферальная система": "friends",
+    "🆘 Написать в поддержку": "support", "🆘 Поддержка": "support", "👥 Реферальная система": "friends",
     "➕ Другой человек": "new_dialogue", "👥 Ответ для другого собеседника": "friends",
     "🔄 Другие варианты": "refresh", "🔄 Попробовать ещё раз": "refresh",
     "🔄 Обновить анализ": "refresh", "🔄 Другая идея": "refresh",
@@ -199,13 +200,33 @@ def _has_ui_icons(method):
         b.icon_custom_emoji_id in _IDS for row in markup.inline_keyboard for b in row)
 
 
+_RETRY_AFTER_SECONDS = 10 * 60
+
+
+def _is_channel(method, result=None) -> bool:
+    """В каналах Telegram не даёт ботам анимированные эмодзи даже при Premium у
+    владельца — такой отказ ничего не говорит о личных чатах."""
+    chat = getattr(result, "chat", None)
+    return (getattr(chat, "type", None) == "channel"
+            or str(getattr(method, "chat_id", "")).startswith("@"))
+
+
 class UiEmojiFallback(BaseRequestMiddleware):
-    """При отказе Telegram один повтор обычными эмодзи, далее — обычный UI.
+    """При отказе Telegram один повтор обычными эмодзи, далее — обычный UI
+    на _RETRY_AFTER_SECONDS, потом пробуем снова (Premium владельца мог вернуться).
+    Отказ в канале оформление в личных чатах не выключает.
 
     Сетевые ошибки/429 не повторяем: нельзя продублировать доставленное сообщение.
     """
     def __init__(self):
-        self.available = UI_CUSTOM_EMOJI
+        self._off_until = 0.0
+
+    @property
+    def available(self) -> bool:
+        return UI_CUSTOM_EMOJI and time.monotonic() >= self._off_until
+
+    def _pause(self) -> None:
+        self._off_until = time.monotonic() + _RETRY_AFTER_SECONDS
 
     async def __call__(self, make_request, bot, method):
         if not _has_ui_icons(method):
@@ -220,8 +241,9 @@ class UiEmojiFallback(BaseRequestMiddleware):
                          for item in ICONS.values() for field in ("text", "caption"))
             if tagged and hasattr(result, "entities"):
                 returned = list(result.entities or []) + list(getattr(result, "caption_entities", None) or [])
-                if not any(e.type == "custom_emoji" and e.custom_emoji_id in _IDS for e in returned):
-                    self.available = False
+                if not any(e.type == "custom_emoji" and e.custom_emoji_id in _IDS for e in returned) \
+                        and not _is_channel(method, result):
+                    self._pause()
                     logging.warning("UI: Telegram не сохранил custom_emoji; следующие экраны — обычными")
             return result
         except TelegramBadRequest as exc:
@@ -229,7 +251,8 @@ class UiEmojiFallback(BaseRequestMiddleware):
             if not any(part in error for part in ("emoji", "premium", "button_icon", "not enough rights")):
                 raise
             logging.warning("UI: Telegram отклонил кастомные эмодзи; использую обычные")
-            self.available = False
+            if not _is_channel(method):
+                self._pause()
             return await make_request(bot, ordinary_method(method))
 
 
