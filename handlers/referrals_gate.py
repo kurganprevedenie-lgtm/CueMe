@@ -614,7 +614,7 @@ _PREMIUM_EXPIRY_REMINDER_WINDOW = (timedelta(hours=24), timedelta(hours=48))
 
 # ── Funnel-напоминания для НЕ-премиум юзеров ──────────────────────────────────
 # Три стадии воронки: подключить автоматизацию → попробовать триал → у
-# активного контакта предложить разбор. Не чаще раза в день на юзера,
+# активного контакта предложить разбор. Не чаще раза в 3 дня на юзера,
 # преимущественно вечером. См. _check_funnel_reminders.
 
 _FUNNEL_STAGE_CONNECT = "connect"
@@ -626,13 +626,16 @@ _FUNNEL_STAGE_BOND    = "bond"
 # _FUNNEL_REMINDER_DELAYS = [timedelta(hours=6), timedelta(days=2), timedelta(days=5), timedelta(days=10)]
 
 # Первое напоминание — через 6 часов после начала стадии (не сразу, дать
-# юзеру время). Дальше — РОВНО раз в день, без ограничения по количеству,
+# юзеру время). Дальше — раз в 3 дня (до 2026-12-28 — каждый день, людей это
+# раздражало), без ограничения по количеству,
 # пока не сменится стадия (подключил/попробовал триал/стал премиумом) или
 # юзер не заблокирует бота. Лимита нет — сознательное решение (см.
 # обсуждение риска блокировок при таком каденсе).
 _FUNNEL_FIRST_DELAY = timedelta(hours=6)
-_FUNNEL_REPEAT_INTERVAL = timedelta(days=1)
-# «Раз в день» = в окне СЛЕДУЮЩЕГО дня. Буквальное «+24ч от прошлой
+_FUNNEL_REPEAT_INTERVAL = timedelta(days=3)
+# Пауза общая для всех стадий: смена стадии или сброс цепочки её не обнуляют.
+# Ниже — почему нужен запас (пример для прежнего «раз в день»): отправка
+# должна попадать в окно нужного дня, а не следующего за ним. Буквальное «+24ч от прошлой
 # отправки» иногда пропускало день: окно каждый день сдвигается на ±150
 # мин, и если завтрашнее окно раньше сегодняшнего больше чем на свою
 # ширину (3ч), к моменту «+24ч» оно уже закончилось — переносилось на
@@ -728,15 +731,16 @@ def _funnel_timing(row, stage: str, stage_started_raw: str, now: datetime) -> tu
     stage_started_at = datetime.fromisoformat(stage_started_raw)
     prev_stage = row["funnel_reminder_stage"]
     count = row["funnel_reminder_count"] if prev_stage == stage else 0
-    if count == 0:
-        due_at = stage_started_at + _FUNNEL_FIRST_DELAY
-    else:
-        sent_raw = row["funnel_reminder_sent_at"] if prev_stage == stage else None
-        try:
-            sent_at = datetime.fromisoformat(sent_raw) if sent_raw else None
-        except ValueError:
-            sent_at = None
-        due_at = (sent_at + _FUNNEL_REPEAT_INTERVAL - _FUNNEL_REPEAT_EARLY_SLACK) if sent_at else now
+    sent_raw = row["funnel_reminder_sent_at"]
+    try:
+        sent_at = datetime.fromisoformat(sent_raw) if sent_raw else None
+    except ValueError:
+        sent_at = None
+    due_at = stage_started_at + _FUNNEL_FIRST_DELAY if count == 0 else now
+    if sent_at:
+        # Пауза считается от последнего напоминания любой стадии.
+        repeat_at = sent_at + _FUNNEL_REPEAT_INTERVAL - _FUNNEL_REPEAT_EARLY_SLACK
+        due_at = max(due_at, repeat_at) if count == 0 else repeat_at
     telegram_id = row["telegram_id"]
     send_at = _funnel_next_send_at(telegram_id, max(due_at, now), _funnel_active_hour(telegram_id))
     return count, due_at, send_at
@@ -942,7 +946,7 @@ async def _check_premium_expiry_reminders(bot: Bot) -> None:
 
 
 async def _check_funnel_reminders(bot: Bot) -> None:
-    """Ежедневный (не чаще раза в день) проход по воронке для НЕ-премиум
+    """Проход (каждому — не чаще раза в 3 дня) по воронке для НЕ-премиум
     юзеров, преимущественно вечером (см. _funnel_next_send_at):
     - не подключил Business-автоматизацию → напомнить подключить
     - подключил, но не пробовал триал → напомнить попробовать
@@ -953,7 +957,7 @@ async def _check_funnel_reminders(bot: Bot) -> None:
       напоминание об ИСТЕЧЕНИИ премиума — отдельный уже существующий
       _check_premium_expiry_reminders, эта функция его не трогает.
     Каденс — funnel_reminder_stage/count/sent_at: первое через
-    _FUNNEL_FIRST_DELAY после начала стадии, дальше ежедневно без
+    _FUNNEL_FIRST_DELAY после начала стадии, дальше раз в 3 дня без
     ограничения по количеству, пока не сменится стадия (смена стадии или
     премиум сбрасывают счётчик) или юзер не заблокирует бота. count —
     только номер напоминания для аналитики. Вызывается часто (раз в 15
@@ -978,7 +982,9 @@ async def _check_funnel_reminders(bot: Bot) -> None:
         telegram_id = row["telegram_id"]
         plan = await asyncio.to_thread(_funnel_plan, row, now, True)
         if plan["reset"]:
-            await asyncio.to_thread(set_funnel_reminder_state, telegram_id, None, 0, None)
+            await asyncio.to_thread(
+                set_funnel_reminder_state, telegram_id, None, 0, row["funnel_reminder_sent_at"],
+            )
         stage = plan["stage"]
         if stage is None:
             continue
@@ -990,7 +996,9 @@ async def _check_funnel_reminders(bot: Bot) -> None:
 
         if await _is_premium(bot, telegram_id):
             if row["funnel_reminder_stage"] is not None:
-                await asyncio.to_thread(set_funnel_reminder_state, telegram_id, None, 0, None)
+                await asyncio.to_thread(
+                set_funnel_reminder_state, telegram_id, None, 0, row["funnel_reminder_sent_at"],
+            )
             continue
 
         try:
@@ -1064,7 +1072,7 @@ async def cmd_funnel_status(message: Message, bot: Bot) -> None:
                          "не напоминаем; цепочка сбросится в момент, когда подошёл бы срок).")
         else:
             lines.append(f"Следующее: «{_FUNNEL_STAGE_LABELS[plan['stage']]}», "
-                         f"№{plan['count'] + 1} (дальше — раз в день, пока не сменится стадия)")
+                         f"№{plan['count'] + 1} (дальше — раз в 3 дня, пока не сменится стадия)")
             lines.append(f"Срок наступает: {_funnel_fmt_msk(plan['due_at'])}")
             lines.append(f"Уйдёт: {_funnel_fmt_msk(plan['send_at'])}"
                          + (" (ближайший проход, до 15 минут)" if plan["send_at"] <= now else ""))

@@ -77,7 +77,7 @@ def _patch_bond(monkeypatch, contact, hour):
     return looked
 
 
-@pytest.mark.parametrize("sent_hours_ago", [None, 2, 11, 13, 30])
+@pytest.mark.parametrize("sent_hours_ago", [None, 2, 30, 59, 61, 90])
 @pytest.mark.parametrize("hour", [2, 10, 16, 17, None])
 def test_only_due_sends_exactly_when_full_plan_does(monkeypatch, sent_hours_ago, hour):
     contact = {"contact_id": 1, "total": 50}
@@ -158,3 +158,41 @@ def test_due_user_gets_reminder_and_state_saved(db, monkeypatch):
     row = storage.get_users_for_funnel_scan()[0]
     assert sent == [5]
     assert (row["funnel_reminder_stage"], row["funnel_reminder_count"]) == ("trial", 1)
+
+
+def _days_between_sends(monkeypatch, stage_of_day):
+    """Гоняет план каждые 15 минут 20 суток, возвращает паузы между отправками (дни)."""
+    contact = {"contact_id": 1, "total": 50}
+    gaps = []
+    for tid in map(str, range(1, 15)):
+        _patch_bond(monkeypatch, contact, 16 if int(tid) % 2 else None)
+        row, sends = _row(tid, created=NOW - timedelta(days=9)), []
+        for step in range(20 * 96):
+            t = NOW + timedelta(minutes=15 * step)
+            monkeypatch.setattr(rg, "get_trial_used", lambda _, d=step // 96: stage_of_day(d))
+            plan = rg._funnel_plan(row, t, True)
+            if plan["stage"] and plan["send_at"] <= t:
+                sends.append(t)
+                row = {**row, "funnel_reminder_stage": plan["stage"],
+                       "funnel_reminder_count": plan["count"] + 1, "funnel_reminder_sent_at": t.isoformat()}
+        gaps += [(b.date() - a.date()).days for a, b in zip(sends, sends[1:])]
+    return gaps
+
+
+def test_reminders_come_every_three_days(monkeypatch):
+    assert set(_days_between_sends(monkeypatch, lambda day: 3)) == {3}
+
+
+def test_stage_change_does_not_shorten_the_pause(monkeypatch):
+    # стадия меняется каждый день: триал ↔ разбор
+    assert min(_days_between_sends(monkeypatch, lambda day: day % 2)) >= 3
+
+
+def test_reset_keeps_time_of_last_reminder(db, monkeypatch):
+    storage.upsert_user("5", "u")
+    sent_at = (NOW - timedelta(days=1)).isoformat()
+    storage.set_funnel_reminder_state("5", "bond", 4, sent_at)
+    monkeypatch.setattr(rg, "_funnel_plan", lambda row, now, only_due=False: {"stage": None, "reset": True})
+    asyncio.run(rg._check_funnel_reminders(None))
+    row = storage.get_users_for_funnel_scan()[0]
+    assert (row["funnel_reminder_stage"], row["funnel_reminder_count"], row["funnel_reminder_sent_at"]) == (None, 0, sent_at)
