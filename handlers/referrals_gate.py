@@ -8,6 +8,7 @@ import hashlib
 import html
 import logging
 import sqlite3
+import time
 from datetime import (
     date,
     datetime,
@@ -705,14 +706,54 @@ def _funnel_next_send_at(telegram_id: str, earliest: datetime, known_hour: int |
     return min(candidates)
 
 
-def _funnel_plan(row, now: datetime) -> dict:
+# Активный час юзера меняется медленно, а считается по всей его переписке —
+# держим в памяти. «Сообщений ещё нет» (None) перепроверяем чаще.
+_FUNNEL_HOUR_TTL_SEC = 24 * 60 * 60
+_FUNNEL_HOUR_NONE_TTL_SEC = 60 * 60
+_funnel_hour_cache: dict[str, tuple[float, int | None]] = {}
+
+
+def _funnel_active_hour(telegram_id: str) -> int | None:
+    cached = _funnel_hour_cache.get(telegram_id)
+    if cached and cached[0] > time.monotonic():
+        return cached[1]
+    hour = get_user_typical_active_hour_utc(telegram_id)
+    ttl = _FUNNEL_HOUR_NONE_TTL_SEC if hour is None else _FUNNEL_HOUR_TTL_SEC
+    _funnel_hour_cache[telegram_id] = (time.monotonic() + ttl, hour)
+    return hour
+
+
+def _funnel_timing(row, stage: str, stage_started_raw: str, now: datetime) -> tuple[int, datetime, datetime]:
+    """(count, due_at, send_at) для стадии. ValueError/TypeError — битая дата начала."""
+    stage_started_at = datetime.fromisoformat(stage_started_raw)
+    prev_stage = row["funnel_reminder_stage"]
+    count = row["funnel_reminder_count"] if prev_stage == stage else 0
+    if count == 0:
+        due_at = stage_started_at + _FUNNEL_FIRST_DELAY
+    else:
+        sent_raw = row["funnel_reminder_sent_at"] if prev_stage == stage else None
+        try:
+            sent_at = datetime.fromisoformat(sent_raw) if sent_raw else None
+        except ValueError:
+            sent_at = None
+        due_at = (sent_at + _FUNNEL_REPEAT_INTERVAL - _FUNNEL_REPEAT_EARLY_SLACK) if sent_at else now
+    telegram_id = row["telegram_id"]
+    send_at = _funnel_next_send_at(telegram_id, max(due_at, now), _funnel_active_hour(telegram_id))
+    return count, due_at, send_at
+
+
+def _funnel_plan(row, now: datetime, only_due: bool = False) -> dict:
     """Что воронка собирается сделать с юзером — без отправки и без
     проверки Premium (она дорогая, см. _check_funnel_reminders). Ключи:
     stage (None — напоминать нечего), skip (почему ничего не шлём, текстом
     для админа), count (какое по счёту напоминание этой стадии будет
     следующим, с 0), due_at (когда наступает срок), send_at (когда реально
     уйдёт — первый момент окна не раньше срока), reset (нужно ли сбросить
-    сохранённую цепочку), bond_contact."""
+    сохранённую цепочку), bond_contact.
+
+    Синхронная и читает большую business_messages — звать только через
+    asyncio.to_thread. only_due — для фонового прохода: если время отправки
+    ещё не пришло, тяжёлый поиск активного контакта не делаем (stage=None)."""
     telegram_id = row["telegram_id"]
     plan = {"stage": None, "skip": None, "count": 0, "due_at": None, "send_at": None,
             "reset": False, "bond_contact": None}
@@ -730,6 +771,13 @@ def _funnel_plan(row, now: datetime) -> dict:
         stage = _FUNNEL_STAGE_TRIAL
         stage_started_raw = conn["created_at"]
     else:
+        if only_due:
+            try:
+                if _funnel_timing(row, _FUNNEL_STAGE_BOND, conn["created_at"], now)[2] > now:
+                    plan["skip"] = "время отправки ещё не пришло"
+                    return plan
+            except (TypeError, ValueError):
+                pass  # битую дату обработает общий код ниже
         bond_contact = get_best_active_contact_for_funnel(
             telegram_id,
             min_total=_FUNNEL_BOND_MIN_TOTAL,
@@ -746,31 +794,12 @@ def _funnel_plan(row, now: datetime) -> dict:
 
     plan["stage"] = stage
     try:
-        stage_started_at = datetime.fromisoformat(stage_started_raw)
+        # count больше не ограничивает число напоминаний (лимита нет) — только
+        # номер следующего, для аналитики и /funnel_status.
+        plan["count"], plan["due_at"], plan["send_at"] = _funnel_timing(row, stage, stage_started_raw, now)
     except (TypeError, ValueError):
         plan["stage"] = None
         plan["skip"] = "битая дата начала стадии"
-        return plan
-
-    prev_stage = row["funnel_reminder_stage"]
-    count = row["funnel_reminder_count"] if prev_stage == stage else 0
-    # count больше не ограничивает число напоминаний (лимита нет) — только
-    # номер следующего, для аналитики и /funnel_status.
-    plan["count"] = count
-
-    if count == 0:
-        due_at = stage_started_at + _FUNNEL_FIRST_DELAY
-    else:
-        sent_raw = row["funnel_reminder_sent_at"] if prev_stage == stage else None
-        try:
-            sent_at = datetime.fromisoformat(sent_raw) if sent_raw else None
-        except ValueError:
-            sent_at = None
-        due_at = (sent_at + _FUNNEL_REPEAT_INTERVAL - _FUNNEL_REPEAT_EARLY_SLACK) if sent_at else now
-    plan["due_at"] = due_at
-
-    known_hour = get_user_typical_active_hour_utc(telegram_id)
-    plan["send_at"] = _funnel_next_send_at(telegram_id, max(due_at, now), known_hour)
     return plan
 
 
@@ -828,7 +857,7 @@ async def _send_funnel_reminder(
     что экран подключения после демо (cb_onboarding_show_connect): фото-
     инструкция + 4 шага в <blockquote>, только вместо приветствия сверху —
     текст напоминания. Остальные стадии — обычный текст с кнопкой."""
-    text, kb = _funnel_reminder_content(stage, telegram_id, bond_contact)
+    text, kb = await asyncio.to_thread(_funnel_reminder_content, stage, telegram_id, bond_contact)
     if stage == _FUNNEL_STAGE_CONNECT:
         caption = f"{html.escape(text)}\n\n{await handlers.start_menu._connect_steps_blockquote(bot)}"
         await handlers.start_menu._send_business_connect_prompt_to(bot, chat_id, caption, parse_mode="HTML")
@@ -888,13 +917,15 @@ async def _check_premium_expiry_reminders(bot: Bot) -> None:
     now = datetime.now(timezone.utc)
     window_lo, window_hi = now + _PREMIUM_EXPIRY_REMINDER_WINDOW[0], now + _PREMIUM_EXPIRY_REMINDER_WINDOW[1]
 
-    for telegram_id in get_users_with_known_premium_expiry():
-        source, until, is_subscription = handlers.premium_screen._premium_expiry_info(telegram_id)
+    for telegram_id in await asyncio.to_thread(get_users_with_known_premium_expiry):
+        source, until, is_subscription = await asyncio.to_thread(
+            handlers.premium_screen._premium_expiry_info, telegram_id,
+        )
         if until is None:
             continue
         if not (window_lo <= until < window_hi):
             continue
-        if get_premium_expiry_reminder_until(telegram_id) == until:
+        if await asyncio.to_thread(get_premium_expiry_reminder_until, telegram_id) == until:
             continue  # уже напоминали именно про этот срок
 
         if is_subscription:
@@ -907,7 +938,7 @@ async def _check_premium_expiry_reminders(bot: Bot) -> None:
             await bot.send_message(int(telegram_id), text, reply_markup=kb)
         except Exception:
             logging.warning("premium expiry reminder notify failed: telegram_id=%s", telegram_id)
-        set_premium_expiry_reminder_until(telegram_id, until)
+        await asyncio.to_thread(set_premium_expiry_reminder_until, telegram_id, until)
 
 
 async def _check_funnel_reminders(bot: Bot) -> None:
@@ -934,14 +965,20 @@ async def _check_funnel_reminders(bot: Bot) -> None:
     для не-премиум юзера он всегда доходит до bot.get_chat_member (кэш
     всего PREMIUM_CACHE_TTL), и при проверке первым каждый проход раз в 15
     минут дёргал бы Telegram API по всей базе. Дешёвые локальные проверки
-    (стадия/due_at/окно) отсекают почти всех раньше."""
+    (стадия/due_at/окно) отсекают почти всех раньше.
+
+    2026-12-28: весь проход шёл прямо в event loop и каждые 15 минут на
+    4-6 минут останавливал бота рывками до 36 с. Теперь вся работа с базой —
+    в потоке, а активный час юзера берётся из кэша."""
     now = datetime.now(timezone.utc)
 
-    for row in get_users_for_funnel_scan():
+    for row in await asyncio.to_thread(get_users_for_funnel_scan):
+        if row["blocked_bot"]:
+            continue  # _funnel_plan ответил бы то же самое, но через поток
         telegram_id = row["telegram_id"]
-        plan = _funnel_plan(row, now)
+        plan = await asyncio.to_thread(_funnel_plan, row, now, True)
         if plan["reset"]:
-            set_funnel_reminder_state(telegram_id, None, 0, None)
+            await asyncio.to_thread(set_funnel_reminder_state, telegram_id, None, 0, None)
         stage = plan["stage"]
         if stage is None:
             continue
@@ -953,19 +990,19 @@ async def _check_funnel_reminders(bot: Bot) -> None:
 
         if await _is_premium(bot, telegram_id):
             if row["funnel_reminder_stage"] is not None:
-                set_funnel_reminder_state(telegram_id, None, 0, None)
+                await asyncio.to_thread(set_funnel_reminder_state, telegram_id, None, 0, None)
             continue
 
         try:
             await _send_funnel_reminder(bot, int(telegram_id), stage, telegram_id, plan["bond_contact"])
         except TelegramForbiddenError:
-            mark_bot_blocked(telegram_id)
+            await asyncio.to_thread(mark_bot_blocked, telegram_id)
             continue
         except Exception:
             logging.warning("funnel reminder failed: telegram_id=%s stage=%s", telegram_id, stage)
             continue
 
-        set_funnel_reminder_state(telegram_id, stage, plan["count"] + 1, now.isoformat())
+        await asyncio.to_thread(set_funnel_reminder_state, telegram_id, stage, plan["count"] + 1, now.isoformat())
         await asyncio.sleep(0.05)  # тот же троттлинг, что в broadcast-функциях
 
 
@@ -1005,11 +1042,11 @@ async def cmd_funnel_status(message: Message, bot: Bot) -> None:
     arg = parts[1].strip().lstrip("@") if len(parts) == 2 else ""
 
     if arg:
-        row = next((r for r in get_users_for_funnel_scan() if r["telegram_id"] == arg), None)
+        row = next((r for r in await asyncio.to_thread(get_users_for_funnel_scan) if r["telegram_id"] == arg), None)
         if row is None:
             await message.answer(f"Пользователя с telegram_id {arg} нет в базе. Нужен именно числовой id (см. /users).")
             return
-        plan = _funnel_plan(row, now)
+        plan = await asyncio.to_thread(_funnel_plan, row, now)
         lines = [f"👤 {await _funnel_user_label(bot, arg)}", ""]
         sent_before = row["funnel_reminder_sent_at"]
         if row["funnel_reminder_stage"]:
@@ -1038,10 +1075,10 @@ async def cmd_funnel_status(message: Message, bot: Bot) -> None:
         await message.answer("\n".join(lines))
         return
 
-    rows = get_users_for_funnel_scan()
+    rows = await asyncio.to_thread(get_users_for_funnel_scan)
     upcoming, skips = [], {}
     for row in rows:
-        plan = _funnel_plan(row, now)
+        plan = await asyncio.to_thread(_funnel_plan, row, now)
         skip = plan["skip"]
         # Premium проверяем только у тех, кому что-то запланировано (у
         # остальных и так ничего не уйдёт) — та же проверка, что
@@ -1083,7 +1120,8 @@ async def cmd_test_reminders(message: Message) -> None:
         return
     telegram_id = str(message.from_user.id)
 
-    bond_contact = get_best_active_contact_for_funnel(
+    bond_contact = await asyncio.to_thread(
+        get_best_active_contact_for_funnel,
         telegram_id,
         min_total=_FUNNEL_BOND_MIN_TOTAL,
         min_in=_FUNNEL_BOND_MIN_IN,

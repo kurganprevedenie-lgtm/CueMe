@@ -832,20 +832,18 @@ def get_user_typical_active_hour_utc(owner_user_id: str) -> int | None:
     человек реально пишет. None, если сообщений ещё нет (см. main.py —
     там для этого случая дефолт "вечер по МСК"). Только direction='out' —
     входящие показывают, когда пишет собеседник, а не сам юзер."""
+    # Было: в Python приезжали даты ВСЕХ исходящих и разбирались по одной
+    # (десятки тысяч строк на активного юзера). Час — символы 12-13 ISO-даты,
+    # считает сама SQLite; битые даты отсеивает GLOB.
     with _conn() as conn:
-        rows = conn.execute(
-            "SELECT date FROM business_messages WHERE owner_user_id = ? AND direction = 'out'",
+        row = conn.execute(
+            "SELECT substr(date, 12, 2) AS hour, COUNT(*) AS n FROM business_messages "
+            "WHERE owner_user_id = ? AND direction = 'out' "
+            "AND substr(date, 11, 4) GLOB 'T[0-2][0-9]:' "
+            "GROUP BY hour ORDER BY n DESC, hour LIMIT 1",
             (owner_user_id,),
-        ).fetchall()
-    hours: list[int] = []
-    for r in rows:
-        try:
-            hours.append(datetime.fromisoformat(r["date"]).hour)
-        except (TypeError, ValueError):
-            continue
-    if not hours:
-        return None
-    return Counter(hours).most_common(1)[0][0]
+        ).fetchone()
+    return int(row["hour"]) if row else None
 
 
 def get_users_without_deleted_messages_broadcast() -> list[sqlite3.Row]:
