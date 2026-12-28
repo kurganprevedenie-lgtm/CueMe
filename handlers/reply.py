@@ -313,14 +313,9 @@ async def cb_reply_contact(call: CallbackQuery, state: FSMContext) -> None:
 # переписки) как вход убран вместе с функцией «скриншот → ответ» — см.
 # пометку у handle_unified_input и у секции «Ответить по скриншоту» ниже.
 #
-# Вся фаза настройки (запрос текста → выбор/имя контакта → статус
-# генерации) — ОДНО редактируемое сообщение, а не серия новых: message_id
-# первого сообщения сохраняется в FSM (setup_chat_id/setup_message_id) и
-# переиспользуется через bot.edit_message_text в handle_unified_input/
-# handle_unified_name (это обычные message-хендлеры, не callback — своего
-# "call.message" для edit у них нет). cb_unified_contact — callback на этом
-# же сообщении, там подходит обычный call.message.edit_text. Итоговое
-# сообщение с вариантами ответа (после настройки) — НОВОЕ, самостоятельное,
+# Каждый шаг после сообщения человека — новое сообщение внизу чата
+# (_send_setup_message). cb_unified_contact — callback, там правится
+# call.message с кнопками. Итоговое сообщение с вариантами ответа (после настройки) — НОВОЕ, самостоятельное,
 # см. _run_variants_generation/_run_live_coach_step.
 
 # Ручной диалог («➕ Другой человек» / первый диалог без контактов) — просим
@@ -350,7 +345,7 @@ async def _start_unified_reply(message: Message, state: FSMContext) -> None:
         "Перешли одно или несколько сообщений подряд или просто вставь текст "
         "переписки — соберу всё вместе"
     )
-    await state.update_data(setup_chat_id=sent.chat.id, setup_message_id=sent.message_id)
+    await state.update_data(setup_chat_id=sent.chat.id)
 
 
 @dp.callback_query(F.data == "unified_reply_restart")
@@ -375,18 +370,18 @@ def unified_contacts_kb(contacts: list, page: int = 0) -> InlineKeyboardMarkup:
 
 
 
-async def _edit_setup_message(
+async def _send_setup_message(
     state: FSMContext, bot: Bot, text: str, reply_markup: InlineKeyboardMarkup | None = None,
 ) -> None:
-    """Редактирует сообщение фазы настройки «Ответ с CueMe» (setup_chat_id/
-    setup_message_id из FSM, см. _start_unified_reply) — общий хелпер для
-    handle_unified_input/handle_unified_name, которые получают обычное
-    message-событие (не callback), так что своего call.message для edit нет."""
-    data = await state.get_data()
-    chat_id, message_id = data.get("setup_chat_id"), data.get("setup_message_id")
-    if chat_id is None or message_id is None:
+    """Следующий шаг «Ответ с CueMe» — НОВЫМ сообщением под тем, что прислал
+    человек. Было: правка первого сообщения фазы настройки, которое к этому
+    моменту уже выше присланной переписки, — внизу чата ничего не менялось, и
+    бот казался молчащим (разбор 2026-12-28: 124 из 960 подключивших бота
+    прислали текст и на этом остановились)."""
+    chat_id = (await state.get_data()).get("setup_chat_id")
+    if chat_id is None:
         return  # не должно происходить — на всякий случай не роняем хендлер
-    await bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=reply_markup)
+    await bot.send_message(chat_id, text, reply_markup=reply_markup)
 
 
 # Дебаунс-буфер для пачки пересланных сообщений на этапе сбора контекста
@@ -460,10 +455,10 @@ async def _flush_unified_input(user_id: int, state: FSMContext, bot: Bot) -> Non
 
     if not contacts:
         await state.set_state(UnifiedReply.waiting_for_name)
-        await _edit_setup_message(state, bot, _UNIFIED_NAME_PROMPT)
+        await _send_setup_message(state, bot, _UNIFIED_NAME_PROMPT)
         return
 
-    await _edit_setup_message(state, bot, "Кому отвечаем?", reply_markup=unified_contacts_kb(contacts))
+    await _send_setup_message(state, bot, "Кому отвечаем?", reply_markup=unified_contacts_kb(contacts))
 
 
 @dp.message(UnifiedReply.waiting_for_input, _not_command)
@@ -473,7 +468,7 @@ async def handle_unified_input(message: Message, state: FSMContext, bot: Bot) ->
     # текст. Раньше здесь был branch на message.photo → extract_chat_from_image.
     # Фото не буферизуется — отдельный, немедленный ответ, вне очереди.
     if message.photo:
-        await _edit_setup_message(
+        await _send_setup_message(
             state, bot, "Скриншоты сейчас не поддерживаются — перешли сообщение или вставь текст.",
         )
         return
@@ -481,7 +476,7 @@ async def handle_unified_input(message: Message, state: FSMContext, bot: Bot) ->
     txt, _ = await _message_text(bot, message)
     incoming = (txt or "").strip()
     if not incoming:
-        await _edit_setup_message(state, bot, "Перешли сообщение или вставь текст.")
+        await _send_setup_message(state, bot, "Перешли сообщение или вставь текст.")
         return
 
     user_id = message.from_user.id
@@ -498,13 +493,13 @@ async def handle_unified_input(message: Message, state: FSMContext, bot: Bot) ->
 async def handle_unified_name(message: Message, state: FSMContext, bot: Bot) -> None:
     name = (message.text or "").strip()
     if not name:
-        await _edit_setup_message(state, bot, "Пришли имя текстом.")
+        await _send_setup_message(state, bot, "Пришли имя текстом.")
         return
 
     data = await state.get_data()
     pending_text = data.get("pending_text")
     if not pending_text:
-        await _edit_setup_message(state, bot, "Контекст устарел — начни заново через «💬 Ответ с CueMe».")
+        await _send_setup_message(state, bot, "Контекст устарел — начни заново через «💬 Ответ с CueMe».")
         await state.clear()
         return
 
@@ -519,10 +514,9 @@ async def handle_unified_name(message: Message, state: FSMContext, bot: Bot) -> 
 
     await state.set_state(LiveDialogue.waiting_for_incoming)
     await state.update_data(contact_id=contact_id, dialogue_history=[])
-    # "Готово — «name»." — часть той же редактируемой фазы настройки, не
-    # отдельное сообщение (см. _start_unified_reply). Итог с вариантами
+    # "Готово — «name»." — новое сообщение (см. _send_setup_message). Итог с вариантами
     # ответа дальше в _process_live_incoming — уже НОВОЕ сообщение.
-    await _edit_setup_message(state, bot, f"Готово — «{name}». Генерирую варианты...")
+    await _send_setup_message(state, bot, f"Готово — «{name}». Генерирую варианты...")
     try:
         await _process_live_incoming(message, state, bot, pending_text, message.from_user.id)
     except Exception:
