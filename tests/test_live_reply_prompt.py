@@ -30,3 +30,11 @@ def test_refusal_and_format_rules_survive():
     assert "попыток переубедить" in p
     assert "собеседник прямо попросил оставить вопрос закрытым" in p
     assert len(re.findall(r"===ВАРИАНТ===\nНАЗВАНИЕ:", p)) == 3
+
+
+def test_prompt_keeps_roles_and_examples_are_not_test_situations():
+    p = _prompt()
+    assert "КТО ГОВОРИТ" in p and "Не отвечай от лица собеседника" in p
+    samples = re.findall(r"^«([^»]+)» →", p, re.M)
+    assert len(samples) == 7
+    assert not {s["incoming"] for s in SITUATIONS} & set(samples)
