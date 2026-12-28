@@ -33,6 +33,8 @@ def groq(monkeypatch):
     monkeypatch.setattr(llm, "_llm_strikes", {})
     monkeypatch.setattr(llm, "_groq_model_stats", {})
     monkeypatch.setattr(llm, "VARIANTS_GROQ_MODELS", [M120, M20])
+    # Здесь проверяется каскад внутри Groq; «Gemini первой» — в test_live_reply_prompt.
+    monkeypatch.setattr(llm, "VARIANTS_GEMINI_DEADLINE", 0)
 
     async def fake_post(provider, key, client, url, **kw):
         model = kw["json"]["model"]

@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 
 import llm
 from eval.checks import has_exotic_script, has_latin, opener_word, word_count
-from eval.situations import SITUATIONS
+from eval.situations import LONG_SITUATIONS, SITUATIONS
 
 SERVICE = re.compile(r"дай(те)? (мне )?знать|нужна помощь|готова? помочь|давай обсудим|звучит интересно|"
                      r"вс[её] будет хорошо|без лишних драм|уточним детали")
@@ -29,11 +29,11 @@ def build(ref: str) -> list[dict]:
     versions = {"old": _old_builder(ref), "new": llm._adaptive_reply_prompt}
     return [{"id": s["id"], "version": v,
              "prompt": f(s["incoming"], s["style"], "", 3, s["gender"], recent_dialogue=s["recent"])}
-            for s in SITUATIONS for v, f in versions.items()]
+            for s in SITUATIONS + LONG_SITUATIONS for v, f in versions.items()]
 
 
 def score(rows: list[dict]) -> dict:
-    out, genders = {}, {s["id"]: s["gender"] for s in SITUATIONS}
+    out, genders = {}, {s["id"]: s["gender"] for s in SITUATIONS + LONG_SITUATIONS}
     groups = defaultdict(list)
     for r in rows:
         groups[(r["model"], r["version"])].append(r)

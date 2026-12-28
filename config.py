@@ -153,6 +153,9 @@ VARIANTS_GEMINI_MODELS = [
     m.strip() for m in os.getenv("VARIANTS_GEMINI_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")
     if m.strip()
 ]
+# Сколько секунд ждать Gemini, когда она первая для «Ответа с CueMe»; дальше —
+# Groq. В прогоне 2026-12-28: медиана 2 с, 90% до 6.5 с. 0 — Groq снова первый.
+VARIANTS_GEMINI_DEADLINE = float(os.getenv("VARIANTS_GEMINI_DEADLINE", "9"))
 # Минимальное время показа индикатора генерации (main.py:
 # with_progress_animation) — меньше не показываем, чтобы не мигало.
 PROGRESS_MIN_SHOW_SECONDS = float(os.getenv("PROGRESS_MIN_SHOW_SECONDS", "0.8"))
