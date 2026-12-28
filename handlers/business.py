@@ -5,6 +5,7 @@
 этот модуль нельзя импортировать раньше предыдущих (см. tests/test_handler_registry.py)."""
 import asyncio
 import difflib
+import funnel
 import json
 import logging
 import re
@@ -89,6 +90,10 @@ async def handle_business_connection(event: BusinessConnection, bot: Bot) -> Non
     )
     status = "подключён" if event.is_enabled else "отключён"
     logging.info("business_connection %s: owner=%s %s", event.id, event.user.id, status)
+    if just_connected:
+        await funnel.track(event.user.id, "business_connected")
+    elif not event.is_enabled:
+        await funnel.track(event.user.id, "business_disconnected")
     if event.is_enabled:
         owner_id = str(event.user.id)
         # Строка в users нужна СРАЗУ, а не только когда юзер ответит на

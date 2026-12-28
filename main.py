@@ -152,6 +152,7 @@ async def _start_polling(bot: Bot) -> None:
             "deleted_business_messages",
             "pre_checkout_query",
             "chat_member",
+            "my_chat_member",
         ],
     )
 

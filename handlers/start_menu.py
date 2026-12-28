@@ -5,6 +5,7 @@
 этот модуль нельзя импортировать раньше предыдущих (см. tests/test_handler_registry.py)."""
 from ui_emoji import icon, theme_keyboard
 import asyncio
+import funnel
 import html
 import logging
 import tempfile
@@ -411,6 +412,8 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
     try:
         if is_new:
             set_last_action(telegram_id, "cmd:/start", message.from_user.username)
+            parts = (message.text or "").split(maxsplit=1)
+            record_event(telegram_id, "first_start", funnel.start_source(parts[1].strip() if len(parts) == 2 else ""))
         record_event(telegram_id, "start")  # для "последнее действие" в /users
     except Exception:
         logging.exception("cmd_start: не удалось записать событие")

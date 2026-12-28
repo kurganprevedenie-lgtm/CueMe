@@ -5,6 +5,7 @@
 этот модуль нельзя импортировать раньше предыдущих (см. tests/test_handler_registry.py)."""
 from ui_emoji import theme_keyboard
 import asyncio
+import funnel
 import llm_usage
 import contextvars
 import logging
@@ -140,7 +141,7 @@ def stars_tariff_kb() -> InlineKeyboardMarkup:
     return theme_keyboard(b.as_markup())
 
 
-async def _send_paywall(target: Message, text: str, edit: bool = False) -> None:
+async def _send_paywall(target: Message, text: str, edit: bool = False, kind: str = "feature") -> None:
     """edit=True — редактирует ТО ЖЕ сообщение (например, главное меню или
     экран с контактом), а не шлёт отдельное новое — вызывающий код передаёт
     edit только когда точно знает, что target это сообщение БОТА (иначе
@@ -151,6 +152,7 @@ async def _send_paywall(target: Message, text: str, edit: bool = False) -> None:
         await target.answer(text, reply_markup=premium_menu_kb())
     if getattr(target, "bot", None):
         _start_payment_watch(target.bot, str(target.chat.id))
+        await funnel.track(target.chat.id, "paywall_shown", kind)
 
 
 # ── «✅ Я оплатил(а) — проверить» и фоновая проверка оплаты Tribute ─────────
@@ -228,6 +230,7 @@ async def cb_check_payment(call: CallbackQuery, bot: Bot) -> None:
         return
     _check_payment_last[telegram_id] = now
     await call.answer()
+    await funnel.track(telegram_id, "pay_click", "check")
     _premium_cache.pop(telegram_id, None)
     if await _is_premium(bot, telegram_id):
         task = _payment_watches.pop(telegram_id, None)
@@ -373,7 +376,7 @@ async def _quota_gate(
         target,
         "Бесплатные попытки закончились — но, похоже, тебе заходит 😏 Дальше — "
         "по подписке: весь функционал плюс полный разбор собеседника с подарками.",
-        edit=edit,
+        edit=edit, kind="quota",
     )
     return False
 

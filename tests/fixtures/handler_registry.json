@@ -813,6 +813,13 @@
   "filters": []
  },
  {
+  "event": "my_chat_member",
+  "callback": "on_bot_block_change",
+  "filters": [
+   "F.GetAttributeOperation(name='chat').GetAttributeOperation(name='type').ComparatorOperation(right='private', comparator=eq)"
+  ]
+ },
+ {
   "event": "chat_member",
   "callback": "on_promo_channel_membership_change",
   "filters": []

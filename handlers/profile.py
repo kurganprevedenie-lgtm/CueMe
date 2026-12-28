@@ -4,6 +4,7 @@
 Порядок регистрации хендлеров задаёт main.py порядком импорта модулей —
 этот модуль нельзя импортировать раньше предыдущих (см. tests/test_handler_registry.py)."""
 import asyncio
+import funnel
 import hashlib
 import logging
 import re
@@ -11,8 +12,10 @@ from ui_emoji import icon, theme_keyboard
 from datetime import datetime
 from aiogram import BaseMiddleware, Bot, F
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.types import (
     CallbackQuery,
+    ChatMemberUpdated,
     Message,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -25,6 +28,7 @@ from storage import (
     get_gender,
     set_last_action,
     mark_bot_blocked,
+    mark_bot_unblocked,
     contact_last_message_at,
     list_contacts,
     set_acquisition_source,
@@ -185,6 +189,11 @@ class GenderGateMiddleware(BaseMiddleware):
         if isinstance(event, CallbackQuery) and event.data in ("gender:male", "gender:female"):
             return await handler(event, data)
 
+        # Оплата Stars уже списана: терять её за вопросом про пол нельзя —
+        # Premium бы не включился (аудит 2026-12-28).
+        if isinstance(event, Message) and event.successful_payment:
+            return await handler(event, data)
+
         # Розыгрыш не должен теряться за вопросом про пол.
         if (isinstance(event, CallbackQuery) and event.data == "gw:check") or (
                 isinstance(event, Message) and event.text == "/start giveaway"):
@@ -252,7 +261,23 @@ class LastActionMiddleware(BaseMiddleware):
                     await asyncio.to_thread(set_last_action, str(user.id), action[:200], user.username)
                 except Exception:
                     logging.exception("last_action: не удалось записать")
-        return await handler(event, data)
+        result = await handler(event, data)
+        # Человек написал боту, а ни один обработчик не ответил.
+        if result is UNHANDLED and isinstance(event, Message) and event.chat.type == "private" \
+                and user is not None and not user.is_bot:
+            await funnel.track(user.id, "msg_unhandled", _message_action(event) or "admin_cmd")
+        return result
+
+
+@dp.my_chat_member(F.chat.type == "private")
+async def on_bot_block_change(event: ChatMemberUpdated) -> None:
+    """Telegram сам сообщает, что человек заблокировал или вернул бота. Было:
+    узнавали только по ошибке следующей отправки, без точного времени."""
+    telegram_id = str(event.from_user.id)
+    if event.new_chat_member.status == "kicked":
+        await asyncio.to_thread(mark_bot_blocked, telegram_id, "kicked")
+    elif event.new_chat_member.status == "member":
+        await asyncio.to_thread(mark_bot_unblocked, telegram_id, "unblocked")
 
 
 # Человекочитаемые названия для /users. Точное совпадение — сначала, потом

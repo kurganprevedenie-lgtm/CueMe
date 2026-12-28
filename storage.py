@@ -672,7 +672,8 @@ def users_report_snapshot() -> dict:
         for row in conn.execute("SELECT * FROM business_connections ORDER BY created_at DESC"):
             latest.setdefault(row["owner_user_id"], dict(row))
         events = {r[0]: r[1] for r in conn.execute(
-            "SELECT user_telegram_id, MAX(ts) FROM events GROUP BY user_telegram_id")}
+            "SELECT user_telegram_id, MAX(ts) FROM events "
+            "WHERE event_type NOT IN ('bot_blocked', 'business_disconnected') GROUP BY user_telegram_id")}
         incoming = {r[0]: r[1] for r in conn.execute(
             "SELECT owner_user_id, MAX(date) FROM business_messages WHERE direction='in' GROUP BY owner_user_id")}
         stars = {r["telegram_id"]: dict(r) for r in conn.execute("""
@@ -702,20 +703,29 @@ def list_all_users() -> list[sqlite3.Row]:
         ).fetchall()
 
 
-def mark_bot_blocked(telegram_id: str) -> None:
-    """Ставит blocked_bot=1 — вызывать при TelegramForbiddenError на отправке."""
+def _set_blocked(telegram_id: str, blocked: int, reason: str) -> None:
+    """Меняет blocked_bot и пишет событие с датой — только при реальной смене."""
     with _conn() as conn:
-        conn.execute(
-            "UPDATE users SET blocked_bot = 1 WHERE telegram_id = ?", (telegram_id,)
-        )
+        changed = conn.execute(
+            "UPDATE users SET blocked_bot = ? WHERE telegram_id = ? AND COALESCE(blocked_bot, 0) != ?",
+            (blocked, telegram_id, blocked),
+        ).rowcount
+        if changed:
+            conn.execute(
+                "INSERT INTO events (ts, user_telegram_id, event_type, meta) VALUES (?, ?, ?, ?)",
+                (_now(), telegram_id, "bot_blocked" if blocked else "bot_unblocked", reason),
+            )
 
 
-def mark_bot_unblocked(telegram_id: str) -> None:
-    """Сбрасывает blocked_bot — вызывать при живом /start от юзера."""
-    with _conn() as conn:
-        conn.execute(
-            "UPDATE users SET blocked_bot = 0 WHERE telegram_id = ?", (telegram_id,)
-        )
+def mark_bot_blocked(telegram_id: str, reason: str = "send_failed") -> None:
+    """Ставит blocked_bot=1 — при TelegramForbiddenError на отправке или
+    когда Telegram сам сообщил о блокировке (reason='kicked')."""
+    _set_blocked(telegram_id, 1, reason)
+
+
+def mark_bot_unblocked(telegram_id: str, reason: str = "start") -> None:
+    """Сбрасывает blocked_bot — при живом /start или разблокировке."""
+    _set_blocked(telegram_id, 0, reason)
 
 
 def is_legacy_kb_cleared(telegram_id: str) -> bool:
@@ -2098,8 +2108,9 @@ def record_star_payment(
     bot.refund_star_payment по charge_id и для истории). charge_id UNIQUE —
     Telegram может задублировать доставку successful_payment, поэтому это
     ещё и идемпотентность: возвращает False (ничего не сделал), если такой
-    charge_id уже записан, иначе True — вызывающий код применяет
-    set_stars_premium_until только при True."""
+    charge_id уже записан, иначе True. Окно Premium ставится в той же
+    транзакции: раньше — отдельным вызовом после, и перезапуск между ними
+    оставлял оплату без Premium, а повтор доставки отбрасывался как дубль."""
     with _conn() as conn:
         try:
             conn.execute(
@@ -2112,6 +2123,14 @@ def record_star_payment(
             )
         except sqlite3.IntegrityError:
             return False
+        conn.execute(
+            """
+            INSERT INTO users (telegram_id, my_id, created_at, stars_premium_until)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(telegram_id) DO UPDATE SET stars_premium_until = excluded.stars_premium_until
+            """,
+            (telegram_id, f"user{telegram_id}", _now(), expires_at.isoformat()),
+        )
     return True
 
 
@@ -2516,7 +2535,8 @@ def get_last_event_time(telegram_id: str) -> str | None:
     Для отсева неактивных в /users."""
     with _conn() as conn:
         row = conn.execute(
-            "SELECT MAX(ts) AS last_ts FROM events WHERE user_telegram_id = ?",
+            "SELECT MAX(ts) AS last_ts FROM events WHERE user_telegram_id = ? "
+            "AND event_type NOT IN ('bot_blocked', 'business_disconnected')",
             (telegram_id,),
         ).fetchone()
     return row["last_ts"] if row else None

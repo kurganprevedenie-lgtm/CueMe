@@ -3,6 +3,7 @@
 Вынесено из main.py без изменения логики (строки 10121–10366 исходного файла).
 Порядок регистрации хендлеров задаёт main.py порядком импорта модулей —
 этот модуль нельзя импортировать раньше предыдущих (см. tests/test_handler_registry.py)."""
+import funnel
 import html
 from ui_emoji import icon, plain_heading
 from datetime import datetime, timedelta, timezone
@@ -256,6 +257,7 @@ async def _premium_status_text(bot: Bot, telegram_id: str) -> str:
 async def cmd_premium(message: Message, bot: Bot) -> None:
     text = await _premium_status_text(bot, str(message.from_user.id))
     await message.answer(text, reply_markup=paywall_kb(), parse_mode="HTML")
+    await funnel.track(message.from_user.id, "paywall_shown", "menu")
     await _offer_pending_reveals(bot, str(message.from_user.id))
     _start_payment_watch(bot, str(message.from_user.id))
 
@@ -267,6 +269,7 @@ async def _show_premium_screen(target: Message, bot: Bot, telegram_id: str, edit
     else:
         await target.answer(text, reply_markup=premium_menu_kb(), parse_mode="HTML")
     _start_payment_watch(bot, telegram_id)
+    await funnel.track(telegram_id, "paywall_shown", "menu")
     # Premium уже активен, а скрытые удалённые не показаны (тизер мог
     # потеряться) — предложить показать (сама функция проверит и то, и другое).
     await _offer_pending_reveals(bot, telegram_id)

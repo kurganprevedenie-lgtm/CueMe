@@ -5,6 +5,7 @@
 этот модуль нельзя импортировать раньше предыдущих (см. tests/test_handler_registry.py)."""
 from ui_emoji import theme_keyboard, icon
 import asyncio
+import funnel
 import hashlib
 import hmac
 import json
@@ -51,7 +52,6 @@ from storage import (
     record_tribute_payment,
     record_event,
     record_star_payment,
-    set_stars_premium_until,
     upsert_user,
 )
 from app_state import dp
@@ -81,6 +81,7 @@ _STARS_TIERS = {
 @dp.callback_query(F.data == "stars_menu")
 async def cb_stars_menu(call: CallbackQuery) -> None:
     await call.answer()
+    await funnel.track(call.from_user.id, "pay_click", "stars_menu")
     await call.message.edit_text(
         "⭐ Оплата Telegram Stars — прямо в Telegram, без сторонних сайтов. "
         "Выбери тариф:",
@@ -103,6 +104,7 @@ async def cb_stars_buy(call: CallbackQuery, bot: Bot) -> None:
         return
 
     telegram_id = str(call.from_user.id)
+    await funnel.track(telegram_id, "pay_click", f"stars:{tier}")
     stars = tier_info["stars"]
     title = tier_info["title"]
     description = (
@@ -197,7 +199,7 @@ async def process_stars_successful_payment(message: Message, bot: Bot) -> None:
         expires_at = base + timedelta(days=_STARS_TIERS[tier]["days"])
 
     # Telegram может задублировать доставку successful_payment — record_star_payment
-    # идемпотентен по charge_id (UNIQUE), применяем окно Premium только на первой записи.
+    # идемпотентен по charge_id (UNIQUE) и в той же транзакции ставит окно Premium.
     is_new = record_star_payment(
         telegram_id=telegram_id, tier=tier, stars_amount=sp.total_amount,
         charge_id=sp.telegram_payment_charge_id, is_subscription=is_subscription,
@@ -206,7 +208,6 @@ async def process_stars_successful_payment(message: Message, bot: Bot) -> None:
     if not is_new:
         return
 
-    set_stars_premium_until(telegram_id, expires_at)
     record_event(telegram_id, "stars_payment", f"{tier}:{sp.total_amount}")
 
     until_label = expires_at.strftime("%d.%m.%Y %H:%M UTC")
