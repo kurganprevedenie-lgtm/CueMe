@@ -610,3 +610,4 @@ https://github.com/kurganprevedenie-lgtm/CueMe
   (`GIVEAWAY_START`/`GIVEAWAY_END`). seed и исключения — в `giveaway_meta`,
   повторный вызов даёт тот же список. Премиум выдаётся вручную `/gift_premium`.
 - Тесты: `tests/test_giveaway.py`.
+- `/copies_post` (`handlers/copies_post.py`, админ) — пост о ботах-копиях для пересылки в канал.

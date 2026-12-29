@@ -225,7 +225,7 @@ _ADMIN_COMMANDS = {
     "suggestion_stats", "funnel_status", "test_reminders", "broadcast_admin",
     "broadcast_deleted_messages", "broadcast_deleted_paywall",
     "broadcast_invite", "broadcast_price_drop", "gift_premium", "emoji_preview",
-    "giveaway_post", "giveaway", "giveaway_draw",
+    "giveaway_post", "giveaway", "giveaway_draw", "copies_post",
 }
 _ADMIN_CALLBACK_PREFIXES = ("bcast:", "export:", "gift:")
 

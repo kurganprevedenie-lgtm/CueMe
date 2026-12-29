@@ -20,6 +20,7 @@ import handlers.premium_screen  # noqa: E402
 import handlers.watch_delete  # noqa: E402
 import handlers.admin_users  # noqa: E402
 import handlers.giveaway  # noqa: E402
+import handlers.copies_post  # noqa: E402
 
 # Имена, которые нужны самому коду запуска ниже, — явно (проверяемо pyflakes,
 # а не только через реэкспорт).
@@ -44,7 +45,7 @@ from tg_flood import install_flood_retry  # noqa: E402
 
 # Обратная совместимость: main.<имя> для тестов и ops-скриптов (import main).
 # Подменять в тестах надо там, где имя вызывается, — в его модуле.
-for _m in (app_state, handlers.subscription, handlers.referrals_gate, handlers.stars_tribute, handlers.admin_broadcast, handlers.redeem_menu, handlers.profile, handlers.cards, handlers.analysis, handlers.business, handlers.start_menu, handlers.admin_tools, handlers.reply, handlers.service_cmds, handlers.premium_screen, handlers.watch_delete, handlers.admin_users, handlers.giveaway,):
+for _m in (app_state, handlers.subscription, handlers.referrals_gate, handlers.stars_tribute, handlers.admin_broadcast, handlers.redeem_menu, handlers.profile, handlers.cards, handlers.analysis, handlers.business, handlers.start_menu, handlers.admin_tools, handlers.reply, handlers.service_cmds, handlers.premium_screen, handlers.watch_delete, handlers.admin_users, handlers.giveaway, handlers.copies_post,):
     globals().update({_k: _v for _k, _v in vars(_m).items() if not _k.startswith("__")})
 del _m
 
