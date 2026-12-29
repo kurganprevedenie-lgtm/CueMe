@@ -46,9 +46,11 @@ def test_admin_gets_post_with_animated_emoji(monkeypatch):
     plain = re.sub(r"<[^>]+>", "", kw["caption"])
     assert len(plain.encode("utf-16-le")) // 2 <= 1024  # лимит подписи к фото
     assert re.findall(r"@\w+", plain) == ["@CueMeChatBot"]  # копии — не ссылками
+    assert "код из SMS" in plain and "Пожаловаться" in plain and "Завершить все другие сеансы" in plain
+    assert all(name in plain for name in cp.COPIES)
     sent = ui_emoji.decorate(SendPhoto(chat_id=chat, photo=photo, **kw)).caption
-    assert sent.count("<tg-emoji ") == 9
-    assert not re.search("[⚠✅❌🔒📢👀💬💞]", re.sub(r"<tg-emoji.*?</tg-emoji>", "", sent))
+    assert sent.count("<tg-emoji ") == 7
+    assert not re.search("[⚠✅📢🔥🔒💬]", re.sub(r"<tg-emoji.*?</tg-emoji>", "", sent))
 
 
 def test_command_reaches_its_handler(monkeypatch, tmp_path):
